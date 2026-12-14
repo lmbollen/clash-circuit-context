@@ -47,9 +47,11 @@ import Clash.CircuitContext.Recording (
   recordedSignals,
   signalDescribed,
  )
+import Clash.Signal (HiddenClockResetEnable, withClockResetEnable)
 
 import qualified Test.DeclinedWidths as DeclinedWidths
 import Test.ExtraSolverFirst (ptrExtra)
+import qualified Test.GivenWidths as GivenWidths
 import qualified Test.LowerBounds as LowerBounds
 import Test.RewriterShapes (stepped)
 import qualified Test.SideConditions as SideConditions
@@ -175,6 +177,35 @@ main = do
     "1 <= Max 1 p is not proved without ghc-typelits-extra"
     ("idleWithoutExtra" `P.notElem` scopes5)
   discardRecording rec5
+
+  -- Payloads that GHC gives a width and a Waveform instance are recorded and
+  -- described (Test.GivenWidths does not compile with a warning about them).
+  -- Each sample is shown: a bare length would not evaluate them.
+  (r6, rec6) <-
+    withRecording
+      (Just "waveforms/typelits-plugins-given-widths.spill")
+      ( evaluate
+          ( P.length (P.show (sampleN 2 (withSys (GivenWidths.fixedGround (pure 0.5)))))
+              P.+ P.length (P.show (sampleN 2 (withSys (GivenWidths.fixedPoly @8 (pure 1.25)))))
+              P.+ P.length (P.show (sampleN 2 (withSys (GivenWidths.triple @5 (pure (3, True, 2))))))
+              P.+ P.length
+                (P.show (sampleN 2 (withSys (GivenWidths.beat @5 @8 (pure (1, 0.5, 2, -0.5))))))
+          )
+      )
+  check "the given-widths run finished" (P.either (P.const False) (P.const True) r6)
+  let
+    described6 = [(leaf (signalKey s), signalDescribed s) | s <- recordedSignals rec6]
+  putStrLn ("given-widths signals: " <> P.show described6)
+  P.mapM_
+    ( \name ->
+        check
+          (name <> " is recorded and described")
+          (P.lookup name described6 P.== P.Just P.True)
+    )
+    ["fg", "fp", "tr", "bt"]
+  discardRecording rec6
  where
+  withSys :: ((HiddenClockResetEnable System) => r) -> r
+  withSys = withClockResetEnable clockGen resetGen enableGen
   -- A key is @scope\@ordinal\@callsite.name\@ordinal\@callsite@.
   leaf = P.takeWhile (P./= '@') . P.reverse . P.takeWhile (P./= '.') . P.reverse
