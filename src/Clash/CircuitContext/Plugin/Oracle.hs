@@ -885,12 +885,10 @@ first oracle query.
 solvablePred ::
   (Monad m) =>
   m GHC.InstEnvs ->
-  {- | One-step type-family reduction. The oracle walks the instance
-  environment itself (it runs the typechecker's solver only for type-level
-  arithmetic and side conditions, see 'ghcUnsolved'), so without this
-  a family application it cannot see through — @BitSize SomeRecord@, the
-  @Assert@ behind @1 <= 4096@ — looks like a type nothing can be known about.
-  Reducing first is the difference between declining a wire and tracing it.
+  {- | One-step type-family reduction, for a constraint that is not a class
+  constraint: the @Assert@ behind @1 <= 4096@ reduces to the empty
+  constraint, which holds. Without it such a constraint looks like one
+  nothing can be known about, and only GHC is asked ('ghcUnsolved').
   -}
   (API.TyCon -> [API.Type] -> m (Maybe API.Type)) ->
   {- | The flag-dispatch classes (@AutoTrace@\/@AutoProbe@), which are TOTAL:
@@ -899,8 +897,9 @@ solvablePred ::
   [API.Class] ->
   {- | What GHC leaves unsolved of a constraint under the givens, without
   committing anything (none: it holds): see 'ghcUnsolved'. Asked about
-  @KnownNat@ of type-level arithmetic and about side conditions such as @1 <=
-  n@, which the typelits plugins prove, or do not.
+  @KnownNat@ of anything but a literal or a variable, about side conditions
+  such as @1 <= n@, which the typelits plugins prove, or do not, and about a
+  class constraint whose instance the oracle cannot pick.
   -}
   (API.PredType -> m [API.PredType]) ->
   [API.PredType] ->
@@ -956,27 +955,24 @@ solvablePred getEnvs reduceFam totalClasses unsolved givenPreds = go
   litOr False pred0 = gaveUp pred0
 
   -- @KnownNat n@: a literal is known, and a given is known (caught by the
-  -- eqType check above on recursion). A type family that reduces is asked
-  -- again about what it reduces to (@BitSize SomeRecord@). One that does not
-  -- reduce (@n + 1@, @CLog 2 n@) is known only through a solver plugin
-  -- (ghc-typelits-knownnat), under side conditions (@1 <= n@ for @CLog 2
-  -- n@), so GHC is asked, with the plugins loaded for the module. A yes is a
-  -- promise that GHC will find the evidence, so the oracle does not predict
-  -- what a plugin proves: it asks.
+  -- eqType check above). Anything else is asked of GHC, with the plugins
+  -- loaded for the module: a type family (@BitSize (Unsigned n)@, which is
+  -- @n@ under a given @KnownNat n@), or arithmetic (@n + 1@, @CLog 2 n@) that
+  -- only a solver plugin (ghc-typelits-knownnat) knows, under side conditions
+  -- (@1 <= n@ for @CLog 2 n@). A yes is a promise that GHC will find the
+  -- evidence, so the oracle does not predict what GHC or a plugin proves: it
+  -- asks. Do not reduce the family here and ask about the result directly:
+  -- that skips the comparison with the givens, and a given @KnownNat n@
+  -- becomes a claimed proof that there is none.
   knownNat fuel cls n0
     | Just _ <- GHC.isNumLitTy n = pure Yes
     -- A bare type variable with no matching given: there is genuinely no
     -- evidence for it, and no solver plugin can conjure one. THIS is the
     -- proof.
-    | isJust (GHC.getTyVar_maybe n) = pure (noInstance (mkKN n))
-    | otherwise = do
-        reduced <- normalise fuel n
-        if not (GHC.eqType reduced n)
-          then reblame (mkKN n) <$> knownNat (fuel - 1) cls reduced
-          else byGhc fuel (mkKN n)
+    | isJust (GHC.getTyVar_maybe n) = pure (noInstance (GHC.mkClassPred cls [n]))
+    | otherwise = byGhc fuel (GHC.mkClassPred cls [n])
    where
     n = GHC.expandTypeSynonyms n0
-    mkKN t = GHC.mkClassPred cls [t]
 
   -- Yes when GHC solves it. Otherwise the class constraints GHC left
   -- unsolved are asked about in turn, which blames the one that failed, and
@@ -1041,9 +1037,12 @@ solvablePred getEnvs reduceFam totalClasses unsolved givenPreds = go
     case found of
       Picked theta -> conj <$> traverse (go (fuel - 1)) theta
       NoMatch -> pure (noInstance pred0)
-      -- Instances exist; the oracle could not pick one. Reporting this as
-      -- "no instance" would be a lie the reader cannot check.
-      NoPick -> pure (gaveUp pred0)
+      -- Instances exist; the oracle could not pick one, so it asks GHC.
+      -- Reporting this as "no instance" would be a lie the reader cannot
+      -- check, and giving up declines what GHC solves: the 'Show' instance
+      -- of 'Fixed', which every 'Fixed' 'Waveform' needs, has a variable
+      -- that its head does not fix (@size ~ (int + frac)@ in its context).
+      NoPick -> byGhc fuel pred0
 
   -- GHC picks an instance only when it is the one match AND no other
   -- instance could match once the type's variables are known (a potential
@@ -1088,8 +1087,9 @@ data Lookup
     Picked [API.PredType]
   | -- | No instance matches.
     NoMatch
-  | {- | Instances match, but GHC would not pick one: more than one
-    matches, or another might once the type's variables are known.
+  | {- | Instances match, but the oracle cannot pick one: more than one
+    matches, another might once the type's variables are known, or the one
+    match has a variable that the constraint does not fix.
     -}
     NoPick
 

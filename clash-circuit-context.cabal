@@ -338,6 +338,7 @@ test-suite typelits-plugins
   other-modules:
     Test.DeclinedWidths
     Test.ExtraSolverFirst
+    Test.GivenWidths
     Test.LowerBounds
     Test.RewriterShapes
     Test.SideConditions
