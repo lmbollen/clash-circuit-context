@@ -184,7 +184,7 @@ import Control.Exception (
   try,
   uninterruptibleMask_,
  )
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, when)
 import Control.Monad.ST (ST, runST)
 import Data.Array.Base (unsafeAt, unsafeFreeze, unsafeRead, unsafeWrite)
 import Data.Array.ST (STUArray, newArray, newListArray)
@@ -313,6 +313,10 @@ data Recorder = Recorder
   -- ^ Every signal registered, newest first.
   , rLuts :: IORef [ByteString.ByteString]
   -- ^ The lookup-table entries, as JSON, newest first.
+  , rLutSeen :: IORef (Map.Map TypeName (Set.Set BitList))
+  {- ^ The patterns of each lookup table that have an entry in 'rLuts'. A
+  pattern gets its entry once, whichever signal or field takes it first.
+  -}
   , rNextId :: IORef Int
   , rHalt :: IORef (Maybe Halt)
   }
@@ -354,8 +358,6 @@ data SigState = SigState
   -- ^ The finished chunks, newest first.
   , ssHash :: !Word64
   -- ^ A hash of every record, to find signals with the same history.
-  , ssSeen :: !(Set.Set Value)
-  -- ^ The values whose lookup-table entries are made ('sigLut' only).
   , ssBroken :: !(Maybe String)
   -- ^ Making a lookup-table entry threw this error.
   , ssLost :: !(Maybe Int)
@@ -433,6 +435,7 @@ newRecorder spill start = do
       <$> newMVar store
       <*> newIORef []
       <*> newIORef []
+      <*> newIORef Map.empty
       <*> newIORef 0
       <*> newIORef Nothing
   case store of
@@ -610,7 +613,7 @@ newSig rec key kind period width adt = do
     _ -> pure (InRegion Nothing pageSize)
   st <-
     newMVar
-      (SigState 0 Nothing True 0 buf 0 [] fnvBasis Set.empty Nothing Nothing)
+      (SigState 0 Nothing True 0 buf 0 [] fnvBasis Nothing Nothing)
   late <- newIORef Nothing
   let sig = Sig i key kind period width desc lut (rStart rec `div` period) st late
   writeBlock
@@ -946,30 +949,41 @@ withRecords (InRegion (Just (Live r _)) _) k = k (regionPtr r `plusPtr` headerBy
 withRecords (InRegion Nothing _) _ =
   ioError (userError "clash-circuit-context: a record without a region")
 
-{- | Make the lookup-table entries of a value the signal takes for the first
-time, when its description has lookup tables. One that throws breaks the
+{- | Make the lookup-table entries of a value that are not made yet, when the
+signal's description has lookup tables. One that throws breaks the
 description ('ssBroken'); the value is recorded all the same.
+
+An entry is made once for each pattern of a lookup table ('rLutSeen'), not
+once for each value of a signal. A composite value (a tuple, a 'Vec', a
+record) is new in nearly every cycle when one of its fields is, and the
+entries of its other fields are already made: once per value, the entries
+grew with the cycles of the run, not with the patterns, which a type bounds.
+Only the patterns are compared; a translation is made for a new one only. Two
+threads can make the entry of one pattern both: the sidecar keeps the first.
 -}
 lutEntries :: Recorder -> Sig -> Value -> SigState -> IO SigState
-lutEntries rec sig v@(mask, val) s = case sigLut sig of
+lutEntries rec sig (mask, val) s = case sigLut sig of
   Just tr
-    | Set.notMember v (ssSeen s)
-    , not (isJust (ssBroken s)) -> do
+    | not (isJust (ssBroken s)) -> do
+        seen <- readIORef (rLutSeen rec)
         made <- tryRender $ do
           let entries =
                 List.foldl' (\acc f -> f acc) Map.empty (addValueT tr (BL mask val (sigWidth sig)))
-          if Map.null entries
-            then pure ByteString.empty
+              unmade name lut = maybe lut (Map.withoutKeys lut) (Map.lookup name seen)
+              new = Map.filter (not . Map.null) (Map.mapWithKey unmade entries)
+          if Map.null new
+            then pure Nothing
             else do
-              let json = ByteStringLazy.toStrict (Json.encode entries)
+              let json = ByteStringLazy.toStrict (Json.encode new)
               _ <- evaluate (ByteString.length json)
-              pure json
+              pure (Just (json, Map.map Map.keysSet new))
         case made of
-          Right json -> do
-            unless (ByteString.null json) $ do
-              atomicModifyIORef' (rLuts rec) (\ls -> (json : ls, ()))
-              writeBlock rec 3 (Builder.byteString json)
-            pure s{ssSeen = Set.insert v (ssSeen s)}
+          Right Nothing -> pure s
+          Right (Just (json, patterns)) -> do
+            atomicModifyIORef' (rLutSeen rec) (\m -> (Map.unionWith Set.union m patterns, ()))
+            atomicModifyIORef' (rLuts rec) (\ls -> (json : ls, ()))
+            writeBlock rec 3 (Builder.byteString json)
+            pure s
           Left err -> do
             writeBlock rec 5 (varint (sigId sig) <> string err)
             pure s{ssBroken = Just err}

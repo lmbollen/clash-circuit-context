@@ -52,10 +52,12 @@ import qualified Prelude as P
 
 import Control.Exception (Exception, evaluate, fromException, throwIO, try)
 import Control.Monad (when)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (intercalate, isInfixOf, isSuffixOf)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.Exit (exitFailure)
 import System.FilePath (takeDirectory, (-<.>))
+import System.IO.Unsafe (unsafePerformIO)
 
 import qualified Data.Aeson as Json
 import qualified Data.ByteString.Lazy.Char8 as ByteStringLazyChar8
@@ -67,7 +69,13 @@ import Clash.Explicit.Prelude
 import Clash.CircuitContext
 import Clash.CircuitContext.Recording (discardRecording, writeVCD)
 import Clash.CircuitContext.Waveform (Format (VCD), WaveformOptions (..), defaultOptions, withWaveform)
-import Clash.Shockwaves.LUT (WaveformForLut (..), WaveformLUT)
+import Clash.Shockwaves.LUT (
+  Structure (..),
+  Translation,
+  WaveformForLut (..),
+  WaveformLUT (..),
+  translateAtomSigShow,
+ )
 import Clash.Shockwaves.Waveform (Waveform (translator))
 
 import qualified Data.Aeson.Key as Key
@@ -95,6 +103,31 @@ newtype Opcode = Opcode (Unsigned 2)
   deriving anyclass (BitPack, NFDataX, WaveformLUT)
 
 deriving via WaveformForLut Opcode instance Waveform Opcode
+
+{- | A lookup-table type that counts its translations ('translations'): each
+pattern must be translated once, whichever value or signal takes it first.
+-}
+newtype Counted = Counted (Unsigned 2)
+  deriving (Generic, Show)
+  deriving anyclass (BitPack, NFDataX)
+
+instance WaveformLUT Counted where
+  structureL = Structure []
+  translateL = countedTranslation
+
+deriving via WaveformForLut Counted instance Waveform Counted
+
+-- | The translation of a 'Counted', counted.
+countedTranslation :: Counted -> Translation
+countedTranslation c =
+  unsafePerformIO
+    (atomicModifyIORef' translations (\n -> (n P.+ 1, translateAtomSigShow c)))
+{-# NOINLINE countedTranslation #-}
+
+-- | How many translations of a 'Counted' were made.
+translations :: IORef Int
+translations = unsafePerformIO (newIORef 0)
+{-# NOINLINE translations #-}
 
 {- | 'BitPack' and 'NFDataX' but deliberately NO 'Waveform': a probe of this
 records as bits, and stays out of the sidecar. That is the case probing must
@@ -330,6 +363,35 @@ main = do
       check
         "a value first occurring at the finished last cycle has its LUT entry"
         ("Opcode 3" `isInfixOf` lutsJson)
+
+  -- A lookup-table entry is made once for each pattern. A pair takes a new
+  -- value in each of its 16 cycles, and its fields only 4 patterns, which a
+  -- second signal takes too. Entries made for each new value of a signal
+  -- took 32 translations here (and kept their JSON in memory for the whole
+  -- run): a recording of composite samples grew with its cycles, not with
+  -- the patterns of its fields.
+  let codes = P.map Counted [0 .. 3]
+  (_, rendered3) <- dump "waveforms/adt-sidecar-lut-once.vcd" 16 $ do
+    let pairs :: Signal System (Counted, Counted)
+        pairs = fromList [(a, b) | a <- codes, b <- codes]
+        singles :: Signal System Counted
+        singles = fromList (P.cycle codes)
+        xs = sampleN 16 (bundle (traceSignalSW "pairs" pairs, traceSignalSW "singles" singles))
+    evaluate (xs `deepseqX` xs)
+  made <- readIORef translations
+  case rendered3 of
+    Left err -> putStrLn ("FAIL: LUT-once dump failed: " <> err) >> exitFailure
+    Right (_, meta3) -> do
+      let lutsJson = case meta3 of
+            Json.Object o ->
+              P.maybe "" (ByteStringLazyChar8.unpack . Json.encode) $ KeyMap.lookup "luts" o
+            _ -> ""
+      check
+        ("each pattern of a lookup table is translated once (made " <> P.show made <> ")")
+        (made P.== 4)
+      check
+        "the lookup table has an entry for each pattern"
+        (P.all (\c -> P.show c `isInfixOf` lutsJson) codes)
 
   -- A broken descriptor, captured the way a failing test is: through
   -- 'withWaveform', whose rendering used to throw shockwaves' error in place
