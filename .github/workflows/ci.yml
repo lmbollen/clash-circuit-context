@@ -108,6 +108,9 @@ jobs:
   nix:
     name: Nix package and shell (ghc9124)
     runs-on: ubuntu-latest
+    # A build without a cached store takes about 90 minutes. This is a
+    # backstop for a hang that --max-silent-time does not catch.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702  # v31.11.2
@@ -116,8 +119,24 @@ jobs:
           primary-key: nix-${{ runner.os }}-ghc9124-${{ hashFiles('flake.lock', '*.cabal') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-ghc9124-
       - name: Build the package and run its test suites
-        # The -L flag outputs build logs to stderr
-        run: nix build -L .#ghc9124.clash-circuit-context
+        # The -L flag outputs build logs to stderr.
+        #
+        # A dependency's haddock phase sometimes hangs and prints nothing
+        # again: primitive and quickcheck-classes-base each did once, in
+        # derivations that took 15 seconds in every other run. Without a limit
+        # such a build runs until GitHub cancels the job after 6 hours. A
+        # healthy build is never silent for more than about 5 minutes, so
+        # --max-silent-time stops one after 20, and the step builds once more:
+        # everything that finished stays in the store, so the second try
+        # rebuilds only the stalled derivation and what depends on it.
+        # --keep-going lets the builds that do not depend on it finish first.
+        run: |
+          build() {
+            nix build -L --keep-going --max-silent-time 1200 .#ghc9124.clash-circuit-context
+          }
+          build && exit 0
+          echo "::warning::The Nix build failed or stalled; building once more"
+          build
       - name: Build the development shell
         run: nix develop --command cabal --version
 
