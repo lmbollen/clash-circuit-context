@@ -7,9 +7,10 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # A newer push replaces the run of a pull request, but not one on main: a
-  # pull request can restore only its own caches and those of main, so a run
-  # on main has to get as far as saving them.
+  # A newer push cancels the run of a pull request, but not a run on main
+  # that has started: a pull request can restore only its own caches and those
+  # of main, so a run on main has to get as far as saving them. (A run that
+  # still waits for the one before it is replaced, on main too.)
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,13 +44,16 @@ jobs:
             project: "cabal.project"
             not-linux: 1
     runs-on: ubuntu-latest
+    # A job takes up to about 16 minutes. Without a limit, a job that hangs on main
+    # would hold up the runs after it for 6 hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # ghcup takes 2 to 3 minutes to install a GHC, nearly all of it copying
-      # files. The files in db are how ghcup knows that it is installed, so the
-      # setup step finds a restored GHC and only selects it. The image is in
-      # the key because an install is configured for the tools of its machine.
+      # files. The setup step finds a restored GHC and only selects it. db has
+      # ghcup's list of the files it installed. The image is in the key because
+      # an install is configured for the tools of its machine.
       - name: Runner image
         id: image
         run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
@@ -159,8 +163,11 @@ jobs:
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702  # v31.11.2
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569  # v7
         with:
-          primary-key: nix-${{ runner.os }}-ghc9124-${{ hashFiles('flake.lock', 'flake.nix', '*.cabal') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-ghc9124-
+          # A restored store is added to and saved again, and nothing removes
+          # what is no longer used. Change the prefix (here and below) when
+          # most of the store changes, so that the next one starts empty.
+          primary-key: nix-lean-${{ runner.os }}-ghc9124-${{ hashFiles('flake.lock', 'flake.nix', '*.cabal') }}
+          restore-prefixes-first-match: nix-lean-${{ runner.os }}-ghc9124-
       - name: Build the package and run its test suites
         # The -L flag outputs build logs to stderr.
         #
