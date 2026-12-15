@@ -44,7 +44,7 @@ said about it. So each no carries the constraint that GHC left unsolved, and
 'Reason' tells a missing instance ('NoInstance') from any other reason
 ('Unsolved', 'Unfinished'), because the fix differs.
 
-They report in separate warning categories; see
+For the warning categories, see
 "Clash.CircuitContext.Plugin.Diagnostics".
 -}
 module Clash.CircuitContext.Plugin.Oracle (oracle, recordableShape) where
@@ -363,11 +363,9 @@ solveStuck env givens wanteds = do
 {- | Report a binding that will NOT be traced (resp. probed), why, and what
 would change that.
 
-Two categories, because the fix differs: @x-circuit-context-untraced@ for a
-missing instance, and @x-circuit-context-undecided@ for anything else GHC
-could not solve, or had to stop on. A declined description is not a lost
-signal: the binding is still recorded, as raw bits. So it has a category of
-its own, which @-Werror=x-circuit-context-untraced@ does not promote.
+A declined description is not a lost signal: the binding is still recorded,
+as raw bits. So it has a category of its own, which
+@-Werror=x-circuit-context-untraced@ does not promote.
 
 The binding falls back to identity in each case. @traceNamed@ is the escape
 hatch that takes @Traceable@ as a real constraint, so a binding whose type has
@@ -392,7 +390,7 @@ reportDeclined env loc cls t reason
   | otherwise = do
       famEnvs <- GHC.tcGetFamInstEnvs
       unless (neverRecordable famEnvs env (not probing) t blamed) $
-        say category (if probing then "not probed: " else "not traced: ")
+        say Diag.Untraced (if probing then "not probed: " else "not traced: ")
  where
   probing = cls == probeableClass env
 
@@ -401,18 +399,16 @@ reportDeclined env loc cls t reason
   -- 'ctLocSpan' is the REAL span; the diagnostic machinery takes the sum.
   spn = GHC.RealSrcSpan (GHC.ctLocSpan loc) Strict.Nothing
 
-  (category, blamed, why) = case reason of
+  (blamed, why) = case reason of
     NoInstance p ->
-      ( Diag.Untraced
-      , Just p
+      ( Just p
       ,
         [ "no instance for: " <> Diag.renderPlain p
         , if cls == describableClass env then describeRemedy p else remedy p
         ]
       )
     Unsolved p ->
-      ( Diag.Undecided
-      , Just p
+      ( Just p
       , case typeErrorText p of
           Just text
             | Nothing <- stripPrefix unsatisfied text ->
@@ -425,8 +421,7 @@ reportDeclined env loc cls t reason
             ]
       )
     Unfinished ->
-      ( Diag.Undecided
-      , Nothing
+      ( Nothing
       ,
         [ "GHC's constraint solver reached a limit before it had an answer."
         , "Raise -fconstraint-solver-iterations for this module."

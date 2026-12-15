@@ -1,6 +1,6 @@
 # Warning categories
 
-The plugin reports in five GHC warning categories. Each category is on by
+The plugin reports in four GHC warning categories. Each category is on by
 default. Each warning points at the binding, names the type or the
 constraint that is missing, and, where one exists, gives the fix. Under
 `MonoLocalBinds` (which `TypeFamilies` and `GADTs` turn on), GHC can solve
@@ -13,8 +13,7 @@ warnings of the plugin](../how-to/warnings.md).
 |---|---|
 | `-Wx-circuit-context` | It could not do something that the source clearly asks for. Example: a component equation whose guards can fail, and that is not the last equation. |
 | `-Wx-circuit-context-uninstrumented` | A signature asks for instrumentation where the plugin does not instrument, or does not make a scope. The cases: `HasCircuitContext` without `OPAQUE`, `OPAQUE` without a signature, both constraints in one signature, the body of an instance method or a class default that loses something (a local binding that a recorder would take, or `OPAQUE` on a method with `HasCircuitContext`), and a step function without `HasProbe` given to `mealyProbed`, `mooreProbed`, `mealyBProbed`, `mooreBProbed` or `probeFmap`. |
-| `-Wx-circuit-context-undecided` | A binding could be recorded, but GHC cannot solve a constraint that it needs, and a missing instance is not the reason. Examples: `1 <= n`, `KnownNat (n + 1)`, instances that overlap, or a limit of the constraint solver. The message names the constraint. |
-| `-Wx-circuit-context-untraced` | A binding could be recorded, but a requirement is missing: an instance or a constraint. The message names it. |
+| `-Wx-circuit-context-untraced` | A binding could be recorded, but GHC cannot solve a constraint that this needs. The message names the constraint and the solution: write an instance, or add the constraint to the signature. |
 | `-Wx-circuit-context-undescribed` | A binding is recorded, but as bits: its type has no `Waveform` instance. Nothing is lost. |
 
 ## An example of each category
@@ -58,9 +57,7 @@ Warn.hs:36:3: warning: [-Wx-circuit-context-untraced]
     GHC did not generalise this one. Give it its type signature to record it: pulse :: Signal System Bool
 ```
 
-### `-Wx-circuit-context-undecided`
-
-The `BitPack` instance of `Awkward n` has the context `1 <= n`, and the
+A constraint that is not about an instance. The `BitPack` instance of `Awkward n` has the context `1 <= n`, and the
 function only knows `KnownNat n`. The instance needs
 `UndecidableInstances`:
 
@@ -81,7 +78,7 @@ sized inp = held
 ```
 
 ```text
-Warn.hs:18:3: warning: [-Wx-circuit-context-undecided]
+Warn.hs:18:3: warning: [-Wx-circuit-context-untraced]
     not traced: Signal System (Awkward n)
     GHC could not solve: 1 <= n
     Add that constraint to the enclosing signature, or turn on a solver plugin that proves it.

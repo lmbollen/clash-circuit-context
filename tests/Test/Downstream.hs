@@ -418,8 +418,7 @@ signals the author asked for, and both are kept — the same reason their
 than a where-binding.
 
 @viaClass@ uses 'traceNamed', the method of @Traceable@. It is a recorder
-too, and the @undecided@ warning recommends it, so it must not be doubled
-either. It was, because only the "Clash.CircuitContext.Core" recorders were
+too, so it must not be doubled either. It was, because only the "Clash.CircuitContext.Core" recorders were
 recognised.
 
 Recorded: @handWritten.out@ and @handWritten.viaClass@ exactly once each, plus

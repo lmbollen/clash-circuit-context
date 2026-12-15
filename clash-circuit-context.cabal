@@ -12,8 +12,8 @@ description:
   Instrumentation never fails a build: a binding the plugin cannot trace
   falls back to identity. It reports every such fallback as a GHC warning in
   its own category, so a project silences what it has read
-  (-Wno-x-circuit-context-untraced) and promotes what it depends on
-  (-Werror=x-circuit-context-undecided).
+  (-Wno-x-circuit-context-undescribed) and promotes what it depends on
+  (-Werror=x-circuit-context-untraced).
 
 homepage: https://github.com/lmbollen/clash-circuit-context
 bug-reports: https://github.com/lmbollen/clash-circuit-context/issues

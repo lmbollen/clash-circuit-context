@@ -333,14 +333,13 @@ identity relies on the call not being floated/shared).
 `x-circuit-context-uninstrumented`, alongside the other near-misses whose
 symptom is a missing scope: `OPAQUE` without a type signature, a signature
 carrying both `HasProbe` and `HasCircuitContext`, and a class or instance
-method body (which the pass never reaches). The oracle half reports in two
-further categories — `x-circuit-context-undecided` when it could not decide,
-`x-circuit-context-untraced` when it proved there is no instance — because
-only the second is an answer, and a wire lost to the first is as likely to be
-a limit of the approximation as a fact about the design.
+method body (which the pass never reaches). The oracle half reports as
+`x-circuit-context-untraced`, with the constraint that GHC could not solve.
+(It had a second category, `x-circuit-context-undecided`, while it decided
+without asking GHC and could be wrong. The notes below still name it.)
 
 On by default and tuned with GHC's own machinery
-(`-Wno-x-circuit-context-untraced`, `-Werror=x-circuit-context-undecided`),
+(`-Wno-x-circuit-context-undescribed`, `-Werror=x-circuit-context-untraced`),
 so "strict mode" needs no plugin option of its own. Auto-injecting `OPAQUE`
 was not done: it risks a silent instance-identity bug if the injection is a
 no-op at that stage.

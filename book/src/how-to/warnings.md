@@ -1,7 +1,7 @@
 # How to control the warnings of the plugin
 
 The plugin reports each decision that costs a signal or a scope as a GHC
-warning, in one of five categories (see [Warning
+warning, in one of four categories (see [Warning
 categories](../reference/warnings.md)). This guide shows how to turn a
 category off, how to make it an error, and how to mark one function as
 deliberate.
@@ -22,11 +22,10 @@ ghc-options: -Wno-x-circuit-context-undescribed
 
 ## Make a category an error
 
-Add `-Werror=<category>`. For example, to stop a build that loses a signal
-because GHC could not solve a constraint such as `1 <= n`:
+Add `-Werror=<category>`. For example, to stop a build that loses a signal:
 
 ```cabal
-ghc-options: -Werror=x-circuit-context-undecided
+ghc-options: -Werror=x-circuit-context-untraced
 ```
 
 If your project already builds with `-Werror`, each warning of the plugin is
@@ -116,6 +115,5 @@ binding cannot be recorded, record it by hand:
 - `traceSignalC "<name>" s` for a signal.
 
 Both take their requirements as real constraints, so a type that cannot be
-recorded is a type error. This is also how to find out what an
-`x-circuit-context-undecided` warning hides. For the types, see
+recorded is a type error. For the types, see
 [Modules](../reference/modules.md#traces).
