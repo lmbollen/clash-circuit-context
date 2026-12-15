@@ -109,15 +109,23 @@ case "$ghcver" in
        "[-Wx-circuit-context-undescribed]"
      ) ;;
 esac
-# A width that GHC cannot know (Test/SideConditions.hs, unknownOperand, in the
-# typelits-plugins suite): asserted when that module was compiled into this log.
-if grep -q "Compiling.*SideConditions" "$log" 2>/dev/null; then
-  if grep -qF "no instance for: KnownNat m" "$log"; then
-    echo "ok: diagnostic fired: no instance for: KnownNat m"
+# What GHC says it could not solve, in the typelits-plugins suite. Each was
+# declined for the reason in the message, asserted when its module was
+# compiled into this log: a width that GHC cannot know, a side condition that
+# a solver plugin asks for, a solve that GHC stopped at the limit of the module
+# (raising it helps), and an instance that is a custom type error.
+reason() {
+  grep -q "Compiling.*$1" "$log" 2>/dev/null || return 0
+  if grep -A3 "tests/Test/$1.hs.*warning" "$log" | grep -qF "$2"; then
+    echo "ok: diagnostic fired: $2"
   else
-    echo "FAIL: expected diagnostic missing: no instance for: KnownNat m"; fail=1
+    echo "FAIL: expected diagnostic missing: $2"; fail=1
   fi
-fi
+}
+reason SideConditions "no instance for: KnownNat m"
+reason SideConditions "GHC could not solve: 1 <= n"
+reason SolverLimit "GHC's constraint solver reached a limit"
+reason RewriterShapes "GHC reports a custom type error: Mask has no BitPack instance"
 if grep -q "Compiling Main.*PluginDiagnostics" "$log" 2>/dev/null; then
   for want in \
     ${tags[@]+"${tags[@]}"} \
@@ -138,10 +146,10 @@ if grep -q "Compiling Main.*PluginDiagnostics" "$log" 2>/dev/null; then
     "use Signed 64 in its place" \
     "recorded as raw bits, not described: Bare" \
     "no instance for: Waveform Bare" \
-    "the oracle could not decide: 1 <= n" \
-    "the oracle could not decide: KnownNat (n + 1)" \
-    "the oracle could not decide: BitPack (Overlapped tag)" \
-    "Name the binding with traceNamed, which takes Traceable" \
+    "GHC could not solve: 1 <= n" \
+    "GHC could not solve: KnownNat (n + 1)" \
+    "GHC could not solve: BitPack (Overlapped tag)" \
+    "Add that constraint to the enclosing signature, or turn on a solver plugin" \
     "not traced: pulse :: Signal System Bool" \
     "not traced: konst :: Signal System Bool" \
     "not traced: hiddenPulse :: Signal dom Bool" \

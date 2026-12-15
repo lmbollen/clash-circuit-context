@@ -13,7 +13,7 @@ warnings of the plugin](../how-to/warnings.md).
 |---|---|
 | `-Wx-circuit-context` | It could not do something that the source clearly asks for. Example: a component equation whose guards can fail, and that is not the last equation. |
 | `-Wx-circuit-context-uninstrumented` | A signature asks for instrumentation where the plugin does not instrument, or does not make a scope. The cases: `HasCircuitContext` without `OPAQUE`, `OPAQUE` without a signature, both constraints in one signature, the body of an instance method or a class default that loses something (a local binding that a recorder would take, or `OPAQUE` on a method with `HasCircuitContext`), and a step function without `HasProbe` given to `mealyProbed`, `mooreProbed`, `mealyBProbed`, `mooreBProbed` or `probeFmap`. |
-| `-Wx-circuit-context-undecided` | The oracle could not decide if a binding can be recorded, so it did not record it. This can be a limit of the oracle, not a fact about the type. |
+| `-Wx-circuit-context-undecided` | A binding could be recorded, but GHC cannot solve a constraint that it needs, and a missing instance is not the reason. Examples: `1 <= n`, `KnownNat (n + 1)`, instances that overlap, or a limit of the constraint solver. The message names the constraint. |
 | `-Wx-circuit-context-untraced` | A binding could be recorded, but a requirement is missing: an instance or a constraint. The message names it. |
 | `-Wx-circuit-context-undescribed` | A binding is recorded, but as bits: its type has no `Waveform` instance. Nothing is lost. |
 
@@ -83,15 +83,16 @@ sized inp = held
 ```text
 Warn.hs:18:3: warning: [-Wx-circuit-context-undecided]
     not traced: Signal System (Awkward n)
-    the oracle could not decide: 1 <= n
-    This may be a limit of the approximation rather than a fact about the type.
-    Name the binding with traceNamed, which takes Traceable as a real constraint, to find out which.
+    GHC could not solve: 1 <= n
+    Add that constraint to the enclosing signature, or turn on a solver plugin that proves it.
 ```
 
-`traceNamed` is the method of `Traceable`. Write `held = traceNamed "held"
-inp`: GHC then tries to solve `Traceable` itself, and reports what is
-really missing, or records the signal. For a plain signal,
-`traceSignalC "held" inp` does the same.
+To see the full error of GHC, record the binding by hand: write `held =
+traceNamed "held" inp`. `traceNamed` is the method of `Traceable`, so GHC then
+gives an error for a constraint that it cannot solve.
+
+If GHC came to a limit before it had an answer, the warning says so, and the
+solution is a larger `-fconstraint-solver-iterations`.
 
 ### `-Wx-circuit-context-undescribed`
 

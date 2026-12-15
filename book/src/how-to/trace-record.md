@@ -81,8 +81,5 @@ record.
   memory map, therefore loses only the part that is not a signal.
 - A field is recorded only if the simulation uses it. A field that nothing
   reads is never evaluated, so it is not in the waveform at all.
-- The oracle of the plugin reads the context of your instance. A context
-  with type families or other constraints that are not class constraints
-  can make the oracle give up: see [About the oracle](../explanation/oracle.md).
 - To record a record by hand, use `traceNamed "<name>"`, the method of
   `Traceable`.

@@ -23,7 +23,7 @@ ghc-options: -Wno-x-circuit-context-undescribed
 ## Make a category an error
 
 Add `-Werror=<category>`. For example, to stop a build that loses a signal
-because the oracle could not decide:
+because GHC could not solve a constraint such as `1 <= n`:
 
 ```cabal
 ghc-options: -Werror=x-circuit-context-undecided

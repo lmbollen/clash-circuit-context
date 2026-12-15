@@ -18,22 +18,30 @@ checker plugin, the oracle, answers it with `'True` or `'False` for the
 type of the binding. For `'False`, `autoTrace` is the identity. Code never
 fails to compile because something cannot be recorded.
 
-## Why the oracle is an approximation
+## How the oracle decides
 
 To answer `CanTrace t`, the oracle must know if GHC can solve `Traceable t`.
-It does not ask GHC to solve the constraint, because a failed attempt would
-be an error in your module. It looks at the instances itself: it finds the
-instance for `t`, and checks the context of that instance in the same way.
-It reduces type families first, so `KnownNat (BitSize T)` and `1 <= 8` get
-an answer.
+It asks GHC. It gives the constraint to the constraint solver of GHC,
+together with the constraints of your signature and the solver plugins of
+your module, and then discards the result. So a failed attempt is not an
+error in your module. A `'True` is always something that GHC can prove. A
+wrong `'True` would be a type error in your code.
 
-Some contexts it cannot check, for example `1 <= n` where `n` is a type
-variable. Then the oracle gives up. It does not guess `'True`, because a
-wrong `'True` is a type error in your code. It answers `'False` and reports
-`x-circuit-context-undecided`. That category is separate from
-`x-circuit-context-untraced` because the two mean different things:
-`untraced` is a fact about your types, but `undecided` can be a limit of
-the oracle.
+If GHC cannot solve the constraint, the answer is `'False`, and the plugin
+reports the constraint that GHC could not solve. There are two categories,
+because the solution is different:
+
+- `x-circuit-context-untraced`: there is no instance. Write the instance, or
+  add the constraint to the signature.
+- `x-circuit-context-undecided`: there is another reason. For example, the
+  instance needs `1 <= n`, and the signature does not give it. Add the
+  constraint to the signature, or turn on a solver plugin that proves it.
+  This category also includes a question that GHC stopped before it had an
+  answer, because it came to a limit (`-fconstraint-solver-iterations`).
+
+GHC does not show a plugin the quantified constraints of a signature, such as
+`forall m. KnownNat m => BitPack (f m)`. If a signal needs one, also add the
+constraint that the signal needs, for example `BitPack (f n)`.
 
 ## Why a lost signal is a warning
 

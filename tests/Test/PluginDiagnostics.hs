@@ -42,7 +42,7 @@ Two halves, both exercised by this one module:
   translate but nobody declared; its plain values, its signal of lists and
   its signal of the declared 'Names' must NOT warn),
   @x-circuit-context-undecided@ (@held@, whose 'Awkward' payload has a
-  'BitPack' instance the oracle cannot recurse into, @wider@, whose width
+  'BitPack' instance needs @1 <= n@, @wider@, whose width
   only @ghc-typelits-knownnat@ knows, and @kept@, whose 'BitPack' instance
   GHC does not pick) and
   @x-circuit-context-undescribed@ (@bare@, recorded as raw bits for want of
@@ -94,9 +94,8 @@ newtype Bare = Bare (Unsigned 4)
   deriving anyclass (BitPack, NFDataX)
 
 {- | A payload whose 'BitPack' instance context is NOT ordinary class
-constraints: @1 <= n@ is GHC's @Assert@ type family, which the oracle cannot
-recurse into. It does not answer "no instance" — it gives up, which is a
-different thing to be told, and the reason
+constraints: @1 <= n@ is GHC's @Assert@ type family. No instance is missing
+when GHC cannot solve it, so the fix is a different one, and the reason
 @x-circuit-context-undecided@ is its own category.
 -}
 newtype Awkward n = Awkward (Unsigned n)
@@ -133,8 +132,8 @@ unOverlapped :: Overlapped tag -> Int
 unOverlapped (Overlapped u) = fromIntegral u
 
 {- | A tag that is not known: the oracle must not pick the general instance
-when GHC would not, so @kept@ is not recorded, and the oracle says it could
-not decide. It used to pick it, and the module did not compile.
+when GHC would not, so @kept@ is not recorded, and the plugin names the
+constraint. It used to pick it, and the module did not compile.
 -}
 anyTag ::
   (HasCircuitContext) => Signal System (Overlapped tag) -> Signal System (Overlapped tag)
@@ -145,7 +144,7 @@ anyTag inp = kept
 
 {- | A width that only @ghc-typelits-knownnat@ knows from @KnownNat n@, in a
 suite that does not load it: nothing gives @KnownNat (n + 1)@, so @wider@
-is not recorded, and the oracle says it could not decide. It used to say yes
+is not recorded, and the plugin names that width. It used to say yes
 because the operands are known, and the module did not compile.
 -}
 widerByOne ::
@@ -330,8 +329,8 @@ probedStep acc x =
 
 {- | The GROUND half of Helios F2. @1 <= 8@ is the same @Assert@ family as
 @1 <= n@, and it reduces: "monomorphic is safe" became a usable heuristic
-once the oracle normalised before giving up. Contrast 'sized', where @n@ is a
-skolem and the honest answer is still undecided.
+once the oracle reduced type families. Contrast 'sized', where @n@ is a
+skolem and nothing gives @1 <= n@.
 -}
 grounded :: (LocalCtx dom) => Signal dom (Awkward 8) -> Signal dom (Awkward 8)
 grounded inp = eight
@@ -346,8 +345,8 @@ second pass recognises its own work instead. Both names must appear exactly
 once.
 -}
 
-{- | A size-polymorphic component whose local binding the oracle cannot
-decide: @BitPack (Awkward n)@ needs @1 <= n@, and only @KnownNat n@ is
+{- | A size-polymorphic component whose local binding GHC cannot
+record: @BitPack (Awkward n)@ needs @1 <= n@, and only @KnownNat n@ is
 given here.
 -}
 sized ::
@@ -586,7 +585,7 @@ main = do
           | p <- [["top", "grounded", "eight"]]
           , p `P.notElem` paths
           ]
-        , -- The oracle gave up on 'held' (see 'Awkward'), so it records
+        , -- GHC cannot solve what 'held' needs (see 'Awkward'), so it records
           -- nothing -- which is the point: the wire is gone, and the only
           -- thing standing between that and a silent bug is the
           -- x-circuit-context-undecided warning check.sh greps for.
