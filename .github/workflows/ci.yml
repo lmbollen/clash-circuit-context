@@ -7,7 +7,10 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces the run of a pull request, but not one on main: a
+  # pull request can restore only its own caches and those of main, so a run
+  # on main has to get as far as saving them.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -33,9 +36,33 @@ jobs:
         include:
           - ghc: "9.10.3"
             project: "cabal.project.hackage"
+          # One job also tests the code for other platforms than Linux (see
+          # check.sh). That builds the library and a test suite again, and the
+          # code does not depend on the GHC version.
+          - ghc: "9.12.4"
+            project: "cabal.project"
+            not-linux: 1
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # ghcup takes 2 to 3 minutes to install a GHC, nearly all of it copying
+      # files. The files in db are how ghcup knows that it is installed, so the
+      # setup step finds a restored GHC and only selects it. The image is in
+      # the key because an install is configured for the tools of its machine.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      - name: Restore GHC
+        id: ghc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            /usr/local/.ghcup/ghc/${{ matrix.ghc }}
+            /usr/local/.ghcup/db/ghc/${{ matrix.ghc }}
+            /usr/local/.ghcup/db/ghc/${{ matrix.ghc }}.spec
+          key: ghcup-${{ steps.image.outputs.os }}-${{ runner.arch }}-ghc-${{ matrix.ghc }}
 
       - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d  # v2.12.1
         id: setup
@@ -44,6 +71,21 @@ jobs:
           # The newest GHCs need a newer cabal than any fixed pin would stay
           # current with; clash-compiler's CI uses `latest` for the same reason.
           cabal-version: latest
+
+      # A quarter of a GHC is its documentation, which nothing here reads.
+      - name: Remove the GHC documentation before saving
+        if: steps.ghc-cache.outputs.cache-hit != 'true'
+        run: rm -rf /usr/local/.ghcup/ghc/${{ matrix.ghc }}/share/doc
+
+      - name: Save GHC
+        if: steps.ghc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            /usr/local/.ghcup/ghc/${{ matrix.ghc }}
+            /usr/local/.ghcup/db/ghc/${{ matrix.ghc }}
+            /usr/local/.ghcup/db/ghc/${{ matrix.ghc }}.spec
+          key: ${{ steps.ghc-cache.outputs.cache-primary-key }}
 
       - name: Version information
         run: |
@@ -97,6 +139,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Build and run checks
+        env:
+          CCC_NOT_LINUX: ${{ matrix.not-linux || 0 }}
         run: ./check.sh --project-file=${{ matrix.project }}
 
   # The flake, as clash-protocols and clash-cores check theirs: the package
@@ -108,22 +152,22 @@ jobs:
   nix:
     name: Nix package and shell (ghc9124)
     runs-on: ubuntu-latest
-    # A build without a cached store takes about 90 minutes. This is a
-    # backstop for a hang that --max-silent-time does not catch.
-    timeout-minutes: 180
+    # A backstop for a hang that --max-silent-time does not catch.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702  # v31.11.2
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569  # v7
         with:
-          primary-key: nix-${{ runner.os }}-ghc9124-${{ hashFiles('flake.lock', '*.cabal') }}
+          primary-key: nix-${{ runner.os }}-ghc9124-${{ hashFiles('flake.lock', 'flake.nix', '*.cabal') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-ghc9124-
       - name: Build the package and run its test suites
         # The -L flag outputs build logs to stderr.
         #
-        # A dependency's haddock phase sometimes hangs and prints nothing
-        # again: primitive and quickcheck-classes-base each did once, in
-        # derivations that took 15 seconds in every other run. Without a limit
+        # A haddock phase sometimes hangs and prints nothing again: those of
+        # primitive, quickcheck-classes-base, hint, hspec-expectations and
+        # case-insensitive each did once. The flake now builds dependencies
+        # without documentation, but this package still with. Without a limit
         # such a build runs until GitHub cancels the job after 6 hours. A
         # healthy build is never silent for more than about 5 minutes, so
         # --max-silent-time stops one after 20, and the step builds once more:

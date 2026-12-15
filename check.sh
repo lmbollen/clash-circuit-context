@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # clash-circuit-context acceptance: build + run all suites + golden VCD diffs.
 # Usage: ./check.sh [extra cabal args, e.g. -w ghc-9.10.3]
+# CCC_NOT_LINUX=0 leaves out the pass that tests the code for other platforms.
 set -uo pipefail
 cd "$(dirname "$0")"
 fail=0
@@ -33,9 +34,14 @@ run cabal test typelits-plugins -j1 "$@"
 run cabal test waveform-tests -j1 "$@"
 # The same suite as it runs where a spill file is not mapped (every platform
 # but Linux: it is written through a Handle, a region at a time), with
-# linux_HOST_OS undefined in every module (scripts/not-linux.h).
-run cabal test waveform-tests -j1 --builddir=dist-not-linux \
-  --ghc-options="-optP-include -optP$PWD/scripts/not-linux.h" "$@"
+# linux_HOST_OS undefined in every module (scripts/not-linux.h). It builds the
+# library and the suite once more, so CI does it with one GHC only.
+if [ "${CCC_NOT_LINUX:-1}" = 1 ]; then
+  run cabal test waveform-tests -j1 --builddir=dist-not-linux \
+    --ghc-options="-optP-include -optP$PWD/scripts/not-linux.h" "$@"
+else
+  echo "skip: waveform-tests as on other platforms than Linux (CCC_NOT_LINUX=$CCC_NOT_LINUX)"
+fi
 
 for g in manual-instrumentation auto-instrumentation; do
   if diff <(grep -v '^\$date' "$g.vcd") "goldens/$g.vcd" >/dev/null; then
