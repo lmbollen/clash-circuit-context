@@ -104,7 +104,6 @@ case "$ghcver" in
   9.6.*) tags=() ;;
   *) tags=(
        "[-Wx-circuit-context-uninstrumented]"
-       "[-Wx-circuit-context-undecided]"
        "[-Wx-circuit-context-untraced]"
        "[-Wx-circuit-context-undescribed]"
      ) ;;
@@ -338,7 +337,7 @@ fi
 
 # A payload without Waveform is still traced and probed, as raw bits. That
 # is reported -- it asks for the instance -- but as undescribed, never as
-# untraced/undecided: those mean a LOST signal, and
+# untraced: that means a LOST signal, and
 # -Werror=x-circuit-context-untraced must not fail a build whose signals are
 # all there. Test/AdtSidecar.hs traces and probes such a payload (Ticks) on
 # purpose. Same fresh-build caveat.

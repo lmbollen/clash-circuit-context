@@ -299,7 +299,7 @@ wire or a scope is a **real GHC warning**, in a custom category you tune with
 the flags you already use.
 
 ```
-tests/Test/PluginDiagnostics.hs:147:3: warning: [-Wx-circuit-context-undecided]
+tests/Test/PluginDiagnostics.hs:147:3: warning: [-Wx-circuit-context-untraced]
     not traced: Signal dom (Awkward n)
     GHC could not solve: 1 <= n
     Add that constraint to the enclosing signature, or turn on a solver plugin
@@ -309,14 +309,13 @@ tests/Test/PluginDiagnostics.hs:147:3: warning: [-Wx-circuit-context-undecided]
     |   ^^^^^^^^^^
 ```
 
-Five categories, because they differ in how likely each is to be a defect:
+Four categories, because they differ in how likely each is to be a defect:
 
 | Flag | Fires when |
 | --- | --- |
 | `-Wx-circuit-context` | The plugin could not honour something the source unambiguously asked for. Nothing benign lands here. |
 | `-Wx-circuit-context-uninstrumented` | A signature asks for instrumentation somewhere the pass does not reach or does not scope: `HasCircuitContext` without `OPAQUE`, `OPAQUE` without a signature, both constraints at once, the body of an instance method or class default that has a local binding the plugin would record in a top-level function, or `OPAQUE`. Also a step function without `HasProbe` given to `mealyProbed` (or `mooreProbed`, `mealyBProbed`, `mooreBProbed`, `probeFmap`): it probes nothing. |
-| `-Wx-circuit-context-undecided` | GHC could not solve what recording the binding needs, and a missing instance is not the reason: a side condition (`1 <= n`), a width from arithmetic (`KnownNat (n + 1)`), instances that overlap, or a limit of the constraint solver. The message names the constraint. |
-| `-Wx-circuit-context-untraced` | There is no instance for something that could have been recorded, and the message names the instance or constraint to add. Also an unsigned closed local binding of a traced function that the plugin left alone and GHC did not generalise; the message names the signature to add. Bindings no recorder could ever take are not reported (see below). |
+| `-Wx-circuit-context-untraced` | Something that could have been recorded is not, because GHC cannot solve a constraint that recording it needs. The message names the constraint and the solution: an instance to write, or a constraint to add to the signature (`BitPack a`, a side condition such as `1 <= n`, a width such as `KnownNat (n + 1)`). Also an unsigned closed local binding of a traced function that the plugin left alone and GHC did not generalise; the message names the signature to add. Bindings no recorder could ever take are not reported (see below). |
 | `-Wx-circuit-context-undescribed` | The signal is recorded, but as raw bits: its payload has no `clash-shockwaves` `Waveform` instance, so a typed viewer cannot name its constructors and fields. Nothing is lost; derive the instance, or silence the category if bits are what you want. |
 
 What counts as "could have been recorded" depends on the mode. A trace
@@ -354,7 +353,6 @@ Which means "strict mode" is not a plugin option, it is `-Werror`:
 
 ```
 -Wno-x-circuit-context-untraced     -- I know, stop telling me
--Werror=x-circuit-context-undecided -- a guess must not cost me a wire
 -Werror=x-circuit-context-untraced  -- a curated design: any lost wire fails CI
 -Wno-x-circuit-context-undescribed  -- raw bits are fine, stop asking for Waveform
 ```
@@ -387,7 +385,7 @@ takes `Traceable` as a real constraint (`traceSignalC`, for a plain signal,
 takes `BitPack`): a binding whose type has no `Traceable` instance is a
 compile error. A record with the generic instance, or a tuple, is traced
 field by field, though: a field that could have been recorded but cannot be
-only warns (`-Wx-circuit-context-untraced` or `-Wx-circuit-context-undecided`)
+only warns (`-Wx-circuit-context-untraced`)
 and is a hole in the waveform, and a field no recorder could ever take (an
 `Int`, a `Signal` of functions) is left out without a warning.
 
@@ -797,11 +795,9 @@ actually collects a waveform.
   (see below).
 * The traceability oracle asks GHC, with the solver plugins of the module, if
   it can solve what recording a binding needs. When it cannot, the binding is
-  *not traced* (never a compile error), and a warning names the constraint:
-  `-Wx-circuit-context-untraced` for a missing instance,
-  `-Wx-circuit-context-undecided` for anything else, such as a side condition
-  `1 <= n`. Promote them with `-Werror=` on a design whose waveform you depend
-  on, or golden-test your trace key sets. GHC does not show a plugin the
+  *not traced* (never a compile error), and a warning names the constraint
+  (`-Wx-circuit-context-untraced`). Promote it with `-Werror=` on a design
+  whose waveform you depend on, or golden-test your trace key sets. GHC does not show a plugin the
   quantified constraints of a signature (`forall m. KnownNat m => BitPack (f
   m)`), so a binding that needs one is not traced: add the constraint it needs
   (`BitPack (f n)`) as well.

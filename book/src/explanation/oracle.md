@@ -28,16 +28,15 @@ error in your module. A `'True` is always something that GHC can prove. A
 wrong `'True` would be a type error in your code.
 
 If GHC cannot solve the constraint, the answer is `'False`, and the plugin
-reports the constraint that GHC could not solve. There are two categories,
-because the solution is different:
+reports the constraint that GHC could not solve, as
+`x-circuit-context-untraced`. The message also gives the solution:
 
-- `x-circuit-context-untraced`: there is no instance. Write the instance, or
-  add the constraint to the signature.
-- `x-circuit-context-undecided`: there is another reason. For example, the
-  instance needs `1 <= n`, and the signature does not give it. Add the
-  constraint to the signature, or turn on a solver plugin that proves it.
-  This category also includes a question that GHC stopped before it had an
-  answer, because it came to a limit (`-fconstraint-solver-iterations`).
+- If there is no instance, write the instance, or add the constraint to the
+  signature.
+- If the constraint is not about an instance, for example `1 <= n`, add it to
+  the signature, or turn on a solver plugin that proves it.
+- If GHC came to a limit before it had an answer, increase
+  `-fconstraint-solver-iterations`.
 
 GHC does not show a plugin the quantified constraints of a signature, such as
 `forall m. KnownNat m => BitPack (f m)`. If a signal needs one, also add the

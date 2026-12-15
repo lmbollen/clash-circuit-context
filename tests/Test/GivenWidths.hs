@@ -16,7 +16,6 @@
   -fplugin=Clash.CircuitContext.Plugin
   -Werror=x-circuit-context-untraced
   -Werror=x-circuit-context-undescribed
-  -Werror=x-circuit-context-undecided
   -Wno-unrecognised-warning-flags
   -fconstraint-solver-iterations=4 #-}
 

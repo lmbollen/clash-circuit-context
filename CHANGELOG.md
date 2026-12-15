@@ -41,31 +41,22 @@ Initial version.
   decided by a typechecker-plugin oracle (`CanTrace`/`CanProbe`), so
   untraceable types fall back to identity without errors.
 * Every decision that costs a wire or a scope is a **GHC warning**, in one
-  of four custom categories, so it is tuned with the flags a project
+  of its own custom categories, so it is tuned with the flags a project
   already uses — `-Wno-x-circuit-context-untraced` to silence,
-  `-Werror=x-circuit-context-undecided` to make it fatal. There is no
+  `-Werror=x-circuit-context-untraced` to make it fatal. There is no
   "strict mode" option because `-Werror=` is one.
   `x-circuit-context` is the plugin failing to honour something
   unambiguous; `x-circuit-context-uninstrumented` a signature asking for
   instrumentation somewhere the pass does not reach or does not scope
   (`HasCircuitContext` without `OPAQUE`, `OPAQUE` without a signature,
   both constraints at once, a class or instance method body);
-  `x-circuit-context-undecided` the oracle admitting it could not decide;
-  `x-circuit-context-untraced` the oracle proving there is no instance.
+  `x-circuit-context-untraced` a binding that could be recorded and is not.
   The fallback to identity is unchanged — instrumented code still never
   fails to compile because something cannot be traced.
-* The oracle **reduces type families** before deciding. `KnownNat (BitSize
-  SomeRecord)` is a family application, not something it could read off, and
-  it used to be reported as a proved absence — a guess filed as a fact, with
-  the wire lost. It now normalises bottom-up (arguments first, since a
-  one-step match will not fire on an unreduced argument) and answers. Ground
-  `Assert` constraints go the same way: `1 <= 8` reduces to the empty
-  constraint and traces, where before "monomorphic" was no guarantee of
-  "decidable". A requirement that still will not reduce is `GaveUp`, never
-  `NoInstance` — `KnownNat` is exactly what the typelits solver plugins
-  discharge, and they run in the real compile while this walk does not.
-  Blame is reported as the designer WROTE it (`1 <= n`), not as the normal
-  form the oracle reduced it to.
+* The oracle **asks GHC** if a binding can be recorded, with the solver
+  plugins of the module, so `KnownNat (BitSize SomeRecord)` and a ground
+  `1 <= 8` are solved as they are in your own code. A constraint that GHC
+  cannot solve is named in the warning.
 * A closed local binding that carries **its own type signature** is now
   traced. Closed bindings are skipped because GHC generalises them and will
   not quantify the injected `CanTrace` application in an *inferred* type — a
@@ -110,8 +101,7 @@ Initial version.
   `traceSignalC`, `traceSignalSW`, `probe` or `probeSW` under the binder's
   own name does not get an injected recorder on top. It used to record the
   signal twice, rendered `name_0`/`name_1`. A different name still gets both,
-  since that is two signals the author asked for. The `undecided` warning
-  recommends `traceNamed`, because it takes `Traceable` as a real constraint.
+  since that is two signals the author asked for.
 * Regression tests lifted from a downstream consumer's reproducers
   (`tests/Test/Downstream.hs`), inverted to assert the fixes rather than the
   defects. Their F1 case reproduced here exactly against the audited pin.

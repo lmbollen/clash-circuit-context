@@ -20,7 +20,7 @@ it is tuned with the flags every Haskell project already uses:
 -Werror=x-circuit-context-untraced  -- strict: a lost wire fails the build
 @
 
-Five categories, because they differ in how likely each is to be a defect:
+Four categories, because they differ in how likely each is to be a defect:
 
 [@x-circuit-context@] The plugin could not honour something the source
   unambiguously asked for. Nothing benign lands here.
@@ -36,16 +36,12 @@ Five categories, because they differ in how likely each is to be a defect:
   helper flattening into its caller, a step function with nothing to probe),
   which is why it is its own category.
 
-[@x-circuit-context-undecided@] GHC could not solve what recording a binding
-  needs, and a missing instance is not the reason: a side condition (@1 <=
-  n@), a width from arithmetic (@KnownNat (n + 1)@), instances that overlap,
-  or a limit of the constraint solver. The binding is NOT recorded. The
-  message names the constraint. Promote this one to an error on a design
-  whose waveform you depend on.
-
-[@x-circuit-context-untraced@] There is no instance for a binding that could
-  have been recorded. The message names the instance or constraint that would
-  fix it.
+[@x-circuit-context-untraced@] A binding that could have been recorded is NOT,
+  because GHC cannot solve a constraint that recording it needs. The message
+  names the constraint and the solution: an instance to write, or a
+  constraint to add to the signature (@BitPack a@, a side condition such as
+  @1 <= n@, a width such as @KnownNat (n + 1)@). Promote this one to an error
+  on a design whose waveform you depend on.
   Also a closed local binding without a signature that the renamer left
   alone and GHC did not generalise: the message names the signature that
   records it (see "Clash.CircuitContext.Plugin.Closed").
@@ -115,8 +111,6 @@ data Category
     Unhonoured
   | -- | @x-circuit-context-uninstrumented@
     Uninstrumented
-  | -- | @x-circuit-context-undecided@
-    Undecided
   | -- | @x-circuit-context-untraced@
     Untraced
   | -- | @x-circuit-context-undescribed@
@@ -127,7 +121,6 @@ categoryFlag :: Category -> String
 categoryFlag = \case
   Unhonoured -> "x-circuit-context"
   Uninstrumented -> "x-circuit-context-uninstrumented"
-  Undecided -> "x-circuit-context-undecided"
   Untraced -> "x-circuit-context-untraced"
   Undescribed -> "x-circuit-context-undescribed"
 

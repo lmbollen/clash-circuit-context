@@ -40,11 +40,10 @@ Two halves, both exercised by this one module:
   @x-circuit-context-untraced@ (@untraceable@, and in 'neverWires' a record
   of signals without an instance and a signal of 'Tags', which Clash cannot
   translate but nobody declared; its plain values, its signal of lists and
-  its signal of the declared 'Names' must NOT warn),
-  @x-circuit-context-undecided@ (@held@, whose 'Awkward' payload has a
-  'BitPack' instance needs @1 <= n@, @wider@, whose width
-  only @ghc-typelits-knownnat@ knows, and @kept@, whose 'BitPack' instance
-  GHC does not pick) and
+  its signal of the declared 'Names' must NOT warn; also @held@, whose
+  'Awkward' payload needs @1 <= n@, @wider@, whose width only
+  @ghc-typelits-knownnat@ knows, and @kept@, whose 'BitPack' instance GHC
+  does not pick) and
   @x-circuit-context-undescribed@ (@bare@, recorded as raw bits for want of
   a @Waveform@ instance). @check.sh@ greps the build log for all of them,
   because a diagnostic that stops firing is exactly as silent as the bug it
@@ -95,8 +94,7 @@ newtype Bare = Bare (Unsigned 4)
 
 {- | A payload whose 'BitPack' instance context is NOT ordinary class
 constraints: @1 <= n@ is GHC's @Assert@ type family. No instance is missing
-when GHC cannot solve it, so the fix is a different one, and the reason
-@x-circuit-context-undecided@ is its own category.
+when GHC cannot solve it, so the warning gives another solution.
 -}
 newtype Awkward n = Awkward (Unsigned n)
   deriving (Generic, Show)
@@ -588,8 +586,8 @@ main = do
         , -- GHC cannot solve what 'held' needs (see 'Awkward'), so it records
           -- nothing -- which is the point: the wire is gone, and the only
           -- thing standing between that and a silent bug is the
-          -- x-circuit-context-undecided warning check.sh greps for.
-          [ "the undecided binding recorded after all: " <> show p
+          -- x-circuit-context-untraced warning check.sh greps for.
+          [ "the untraceable binding recorded after all: " <> show p
           | p <- paths
           , P.last p == "held"
           ]
