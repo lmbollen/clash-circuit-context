@@ -243,9 +243,7 @@ both is harmless: the renamer pass then runs twice, and it is idempotent.
   whose `Fwd`/`Bwd` halves routinely mix signals with non-signal payloads —
   a memory-map-carrying bus port has
   `Bwd (mm, wb) = (MemoryMap, Signal dom WishboneS2M)`, and demanding
-  `Traceable` of both would drop the bus response too. Keep such instance
-  contexts to ordinary class constraints, as above — the oracle recognizes
-  an instance by recursing on its written context.
+  `Traceable` of both would drop the bus response too.
 * Multiple instances of the same component under one parent are named
   `name#0`, `name#1`, …, ordered by their call sites in the design. The
   plugin splits each function whose signature asks for `HasCircuitContext`
@@ -303,10 +301,9 @@ the flags you already use.
 ```
 tests/Test/PluginDiagnostics.hs:147:3: warning: [-Wx-circuit-context-undecided]
     not traced: Signal dom (Awkward n)
-    the oracle could not decide: 1 <= n
-    This may be a limit of the approximation rather than a fact about the type.
-    Name the binding with traceNamed, which takes Traceable as a real
-    constraint, to find out which.
+    GHC could not solve: 1 <= n
+    Add that constraint to the enclosing signature, or turn on a solver plugin
+    that proves it.
     |
 147 |   held = inp
     |   ^^^^^^^^^^
@@ -318,8 +315,8 @@ Five categories, because they differ in how likely each is to be a defect:
 | --- | --- |
 | `-Wx-circuit-context` | The plugin could not honour something the source unambiguously asked for. Nothing benign lands here. |
 | `-Wx-circuit-context-uninstrumented` | A signature asks for instrumentation somewhere the pass does not reach or does not scope: `HasCircuitContext` without `OPAQUE`, `OPAQUE` without a signature, both constraints at once, the body of an instance method or class default that has a local binding the plugin would record in a top-level function, or `OPAQUE`. Also a step function without `HasProbe` given to `mealyProbed` (or `mooreProbed`, `mealyBProbed`, `mooreBProbed`, `probeFmap`): it probes nothing. |
-| `-Wx-circuit-context-undecided` | The oracle could not decide, and fell back to not tracing. **The one that matters**: this is the approximation admitting it may be wrong, not a fact about your types. |
-| `-Wx-circuit-context-untraced` | The oracle found no instance for something that could have been recorded, and the message names the instance or constraint to add. Also an unsigned closed local binding of a traced function that the plugin left alone and GHC did not generalise; the message names the signature to add. Bindings no recorder could ever take are not reported (see below). |
+| `-Wx-circuit-context-undecided` | GHC could not solve what recording the binding needs, and a missing instance is not the reason: a side condition (`1 <= n`), a width from arithmetic (`KnownNat (n + 1)`), instances that overlap, or a limit of the constraint solver. The message names the constraint. |
+| `-Wx-circuit-context-untraced` | There is no instance for something that could have been recorded, and the message names the instance or constraint to add. Also an unsigned closed local binding of a traced function that the plugin left alone and GHC did not generalise; the message names the signature to add. Bindings no recorder could ever take are not reported (see below). |
 | `-Wx-circuit-context-undescribed` | The signal is recorded, but as raw bits: its payload has no `clash-shockwaves` `Waveform` instance, so a typed viewer cannot name its constructors and fields. Nothing is lost; derive the instance, or silence the category if bits are what you want. |
 
 What counts as "could have been recorded" depends on the mode. A trace
@@ -721,8 +718,8 @@ you want explicit control. From `Clash.CircuitContext`: `component`,
 * The plugin is a renamer-stage rewrite (names are resolved, injection is
   by exact `Name` — user code needs no extra imports) plus a
   typechecker-plugin oracle that decides `CanTrace`/`CanProbe`/`CanDescribe` by
-  approximating instance solvability, keeping all evidence construction in
-  GHC's ordinary instance machinery.
+  asking GHC's constraint solver, keeping all evidence construction in GHC's
+  ordinary instance machinery.
 
 ## HDL generation & performance
 
@@ -798,15 +795,16 @@ actually collects a waveform.
   `withoutCircuitContext` (see [Opting out](#opting-out)). This is a
   compile-time concern only; it does not affect the generated hardware
   (see below).
-* The traceability oracle is a conservative approximation. It reduces type
-  families before deciding — so `KnownNat (BitSize SomeRecord)` and a ground
-  `1 <= 8` are answered rather than declined — but an instance context it
-  still cannot decide falls back to *not tracing* (never a compile error).
-  It says so — `-Wx-circuit-context-undecided`, kept apart
-  from the proved `-Wx-circuit-context-untraced` precisely because a wire
-  lost to the approximation is as likely to be a limitation here as a fact
-  about your types. Promote it with `-Werror=` on a design whose waveform
-  you depend on, or golden-test your trace key sets.
+* The traceability oracle asks GHC, with the solver plugins of the module, if
+  it can solve what recording a binding needs. When it cannot, the binding is
+  *not traced* (never a compile error), and a warning names the constraint:
+  `-Wx-circuit-context-untraced` for a missing instance,
+  `-Wx-circuit-context-undecided` for anything else, such as a side condition
+  `1 <= n`. Promote them with `-Werror=` on a design whose waveform you depend
+  on, or golden-test your trace key sets. GHC does not show a plugin the
+  quantified constraints of a signature (`forall m. KnownNat m => BitPack (f
+  m)`), so a binding that needs one is not traced: add the constraint it needs
+  (`BitPack (f n)`) as well.
 
 ## Building and testing
 

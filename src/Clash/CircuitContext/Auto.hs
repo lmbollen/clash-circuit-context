@@ -33,9 +33,8 @@ dictionary construction stays with ordinary instance resolution; a type whose
 payload isn't traceable (or a binding the context can't justify) falls back
 to identity instead of erroring — the property plain instance selection
 cannot provide (no backtracking on instance contexts). The fallback is not
-silent: the oracle reports it, and distinguishes a proof that no instance
-exists from its own inability to decide (see
-"Clash.CircuitContext.Plugin.Diagnostics").
+silent: the plugin reports it, with the constraint that GHC could not solve
+(see "Clash.CircuitContext.Plugin.Diagnostics").
 
 Three questions rather than one, because their answers differ. A payload can
 be traceable or probeable and not describable — that is the common case for
@@ -188,12 +187,6 @@ matters for protocol ports, whose halves routinely mix signals with
 non-signal payloads (a @clash-protocols-memmap@ device port has
 @Bwd (mm, wb) = (MemoryMap, Signal dom WishboneS2M)@; requiring 'Traceable'
 of both once dropped that bus response entirely).
-
-One thing to keep in mind for the plugin's auto-tracing of bindings of
-such a type: the oracle recognizes the instance by recursing on its
-WRITTEN context, so keep that context to ordinary class constraints, as
-above — no @Generic@\/@GTraceable@ noise (they are default-method
-constraints, not instance constraints, so this comes naturally).
 -}
 
 class Traceable t where
@@ -525,7 +518,7 @@ autoTrace = autoTraceAt @(CanTrace t) @t
 type family CanProbe (t :: Type) :: Bool
 
 {- | The single universal instance carries exactly 'probe'\'s requirements;
-the oracle decides @CanProbe t@ by checking ITS context's solvability.
+@CanProbe t@ is whether GHC can solve them.
 -}
 class Probeable t where
   probeNamed :: (HasProbe) => String -> t -> t
@@ -699,10 +692,6 @@ not the second (@Waveform (Index n)@ wants @1 <= n@ where @BitPack@ wants
 only @KnownNat n@). Deciding them together would mean either dropping those
 signals or leaving every signal undescribed; deciding them apart means each
 signal gets as much as its type allows.
-
-The plugin also reads @clash-shockwaves@' 'Waveform' class off this
-instance's context, to load that package's instances in modules that never
-mention it (see "Clash.CircuitContext.Plugin.Oracle").
 -}
 class Describable t where
   traceDescribed ::

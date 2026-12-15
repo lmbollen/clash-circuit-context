@@ -1,7 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections #-}
 
 {- |
 Copyright  :  (C) 2026, QBayLogic B.V.
@@ -9,8 +9,8 @@ License    :  BSD2 (see the file LICENSE)
 Maintainer :  Lucas Bollen <lucas@qbaylogic.com>
 
 The typechecker-plugin half: decides the 'Clash.CircuitContext.Auto.CanTrace'
-and @CanProbe@ oracles by approximating the solvability of @Traceable t@
-(resp. @Probeable t@) at the occurrence. The plugin builds NO instance
+and @CanProbe@ oracles by asking GHC whether @Traceable t@ (resp.
+@Probeable t@) holds at the occurrence. The plugin builds NO instance
 dictionaries — it only reduces the Bool-kinded families (plus a cast for
 stuck cases); ordinary instance resolution does the rest.
 
@@ -30,40 +30,34 @@ Two cooperating stages — spike findings:
   round — deferred instead; the real round always carries at least the
   enclosing @?circuitContext@\/@?probe@ given.
 
-Solvability approximation (constraints-emerge style; GHC's solver runs again
-only in 'ghcUnsolved'):
-direct given hit → yes; built-in classes (KnownNat\/KnownSymbol literals,
-ground Typeable) decided directly; @KnownNat@ of type-level arithmetic and
-side conditions such as @1 <= n@ decided by GHC itself, with the plugins
-loaded for the module ('ghcUnsolved'); otherwise unique instance-environment
-match → recurse on the instantiated context; conservative no (or defer, per
-the rule above) when nothing applies.
+GHC decides ('ghcUnsolved'): its constraint solver runs on @Traceable t@
+under the givens of the occurrence, with every plugin loaded for the module,
+and the result is thrown away. So a yes is what GHC itself proves, and the
+oracle needs no rules of its own for instances, type families or type-level
+arithmetic. One thing it does not see: GHC does not pass quantified
+constraints among the givens (@forall m. KnownNat m => BitPack (f m)@), so a
+binding that needs one is declined.
 
-A conservative no is the mechanism that lets an untraceable payload degrade
-to identity instead of failing the build — and also the reason a wire can go
-missing with nothing said about it. Two things separate those:
-
-* 'Decision' distinguishes a PROOF ('NoInstance': the instance environment
-  has no match) from the oracle GIVING UP ('GaveUp': fuel exhausted, a
-  constraint that is not a class, an ambiguous instance match). Both fall
-  back to identity — they must — but only the first is an answer. The second
-  is this approximation admitting it may be wrong, which is a different thing
-  to tell a reader, and a different thing to promote to an error.
-* both carry the requirement they stopped at, so the message names what would
-  have to hold.
+A no lets a payload that cannot be recorded degrade to identity instead of
+failing the build — and is also the reason a wire can go missing with nothing
+said about it. So each no carries the constraint that GHC left unsolved, and
+'Reason' tells a missing instance ('NoInstance') from any other reason
+('Unsolved', 'Unfinished'), because the fix differs.
 
 They report in separate warning categories; see
 "Clash.CircuitContext.Plugin.Diagnostics".
 -}
 module Clash.CircuitContext.Plugin.Oracle (oracle, recordableShape) where
 
+import Control.Monad (unless)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust)
+import Data.List (partition, stripPrefix)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 
 import qualified GHC.Builtin.Names as GHC
 import qualified GHC.Builtin.Types as GHC
 import qualified GHC.Core.DataCon as GHC
-import qualified GHC.Core.FamInstEnv as GHC (normaliseType, reduceTyFamApp_maybe)
+import qualified GHC.Core.FamInstEnv as GHC (FamInstEnvs, normaliseType)
 import qualified GHC.Core.InstEnv as GHC
 import qualified GHC.Core.Predicate as GHC
 import qualified GHC.Core.Reduction as GHC (reductionReducedType)
@@ -72,15 +66,12 @@ import qualified GHC.Core.TyCo.Rep as GHC (scaledThing)
 import qualified GHC.Core.TyCon as GHC
 import qualified GHC.Core.Type as GHC
 import qualified GHC.Data.Strict as Strict
-import qualified GHC.Iface.Load as GHC (loadSysInterface)
 import qualified GHC.Plugins as GHC (
+  DynFlags (solverIterations),
   getOccString,
-  idType,
   moduleName,
   moduleNameString,
-  nameModule,
   nameModule_maybe,
-  text,
  )
 import qualified GHC.Tc.Instance.Family as GHC (tcGetFamInstEnvs)
 {- FOURMOLU_DISABLE -}
@@ -97,23 +88,24 @@ import qualified GHC.Tc.Solver.Monad as GHC (runTcSInerts)
 import qualified GHC.Tc.Types as GHC (TcM, re_flavour)
 import qualified GHC.Tc.Types.Constraint as GHC (
   CtFlavour (Wanted),
+  Implication (ic_wanted),
+  WantedConstraints (wc_impl, wc_simple),
   ctEvId,
   ctPred,
-  isSolvedWC,
   mkSimpleWC,
-  wc_simple,
  )
 import qualified GHC.Tc.Types.Origin as GHC (CtOrigin (PatCheckOrigin))
+import qualified GHC.Tc.Utils.Env as GHC (tcGetInstEnvs)
 import qualified GHC.Tc.Utils.Monad as GHC (
-  discardErrs,
-  initIfaceTcRn,
   liftIO,
-  tryM,
+  tryTc,
+  updTopFlags,
  )
 import qualified GHC.Tc.Utils.TcMType as GHC (newWanteds)
 import qualified GHC.Tc.Utils.TcType as GHC
 import qualified GHC.TcPlugin.API as API
 import qualified GHC.TcPlugin.API.Internal as APIInternal (unsafeLiftTcM)
+import qualified GHC.Types.Error as GHC (errorsOrFatalWarningsFound)
 import qualified GHC.Types.Name as GHC (getName)
 import qualified GHC.Types.SrcLoc as GHC (SrcSpan (RealSrcSpan))
 import qualified GHC.Types.Unique.FM as GHC
@@ -158,72 +150,37 @@ oracle =
 
 initEnv :: API.TcPluginM 'API.Init OracleEnv
 initEnv = do
-  let modName = API.mkModuleName "Clash.CircuitContext.Auto"
-  pkgQual <- API.resolveImport modName Nothing
-  found <- API.findImportedModule modName pkgQual
-  case found of
-    API.Found _ md -> do
-      -- Force the FULL interface (including its instances) into the EPS:
-      -- instrumented modules never import Clash.CircuitContext.Auto, so without
-      -- this the first oracle query can run before the Traceable/Probeable
-      -- instances are visible and wrongly decide 'False (observed).
-      forceInterface md
-      let
-        tc nm = API.tcLookupTyCon =<< API.lookupOrig md (API.mkTcOcc nm)
-        cl nm = API.tcLookupClass =<< API.lookupOrig md (API.mkTcOcc nm)
-        -- 'HasCircuitContext' asks for it too, so it lives in Core.
-        coreName = API.mkModuleName "Clash.CircuitContext.Core"
-        coreClass :: String -> API.TcPluginM 'API.Init API.Class
-        coreClass nm = do
-          coreFound <- API.findImportedModule coreName =<< API.resolveImport coreName Nothing
-          case coreFound of
-            API.Found _ cm -> API.tcLookupClass =<< API.lookupOrig cm (API.mkTcOcc nm)
-            _ -> error "Clash.CircuitContext.Plugin: cannot find Clash.CircuitContext.Core"
-      env <-
-        OracleEnv
-          <$> tc "CanTrace"
-          <*> tc "CanProbe"
-          <*> cl "AutoTrace"
-          <*> cl "AutoProbe"
-          <*> cl "Traceable"
-          <*> cl "Probeable"
-          <*> tc "CanDescribe"
-          <*> cl "AutoDescribe"
-          <*> cl "Describable"
-          <*> tc "NonTranslatable"
-          <*> coreClass "TurnOnThePlugin"
-          <*> coreClass "TurnOnTheCircuitContextPlugin"
-          <*> APIInternal.unsafeLiftTcM (GHC.liftIO $ newIORef False)
-      -- Same hazard one package over: CanDescribe asks for clash-shockwaves'
-      -- Waveform per payload, and a module that never mentions
-      -- clash-shockwaves never loads its instances, so every stock payload
-      -- (BitVector, Index, …) would silently go undescribed there (observed
-      -- on bittide's Prbs). The module cannot be resolved by name from an
-      -- arbitrary unit (only DIRECT dependencies are), so read the class off
-      -- the context of Describable's instance, which the load above made
-      -- visible, and force the class's home interface.
-      instEnvs <- API.getInstEnvs
-      case [ cls
-           | inst <- GHC.classInstances instEnvs (describableClass env)
-           , let (_, theta, _) = GHC.tcSplitSigmaTy (GHC.idType (GHC.instanceDFunId inst))
-           , pred0 <- theta
-           , GHC.ClassPred cls _ <- [GHC.classifyPredType pred0]
-           ] of
-        (cls : _) -> forceInterface (GHC.nameModule (GHC.getName cls))
-        [] ->
-          error
-            "Clash.CircuitContext.Plugin: no Describable instance with a class context"
-      pure env
-    _ ->
-      error
-        "Clash.CircuitContext.Plugin: Clash.CircuitContext.Auto not found (missing clash-circuit-context dependency?)"
+  auto <- ownModule "Clash.CircuitContext.Auto"
+  -- 'HasCircuitContext' asks for the plugin classes too, so they live in Core.
+  core <- ownModule "Clash.CircuitContext.Core"
+  let
+    tc nm = API.tcLookupTyCon =<< API.lookupOrig auto (API.mkTcOcc nm)
+    cl md nm = API.tcLookupClass =<< API.lookupOrig md (API.mkTcOcc nm)
+  OracleEnv
+    <$> tc "CanTrace"
+    <*> tc "CanProbe"
+    <*> cl auto "AutoTrace"
+    <*> cl auto "AutoProbe"
+    <*> cl auto "Traceable"
+    <*> cl auto "Probeable"
+    <*> tc "CanDescribe"
+    <*> cl auto "AutoDescribe"
+    <*> cl auto "Describable"
+    <*> tc "NonTranslatable"
+    <*> cl core "TurnOnThePlugin"
+    <*> cl core "TurnOnTheCircuitContextPlugin"
+    <*> APIInternal.unsafeLiftTcM (GHC.liftIO $ newIORef False)
  where
-  forceInterface md =
-    ()
-      <$ APIInternal.unsafeLiftTcM
-        ( GHC.initIfaceTcRn
-            (GHC.loadSysInterface (GHC.text "clash-circuit-context") md)
-        )
+  ownModule nm = do
+    let modName = API.mkModuleName nm
+    found <- API.findImportedModule modName =<< API.resolveImport modName Nothing
+    case found of
+      API.Found _ md -> pure md
+      _ ->
+        error $
+          "Clash.CircuitContext.Plugin: "
+            <> nm
+            <> " not found (missing clash-circuit-context dependency?)"
 
 --------------------------------------------------------------------------------
 -- Rewriter stage: decide while GHC rewrites the wanted, when it can
@@ -294,65 +251,34 @@ rewriteFlag ::
   [API.Ct] ->
   [API.Type] ->
   API.TcPluginM 'API.Rewrite API.TcPluginRewriteResult
-rewriteFlag env fam cls givens tys = do
-  nested <- APIInternal.unsafeLiftTcM (GHC.liftIO $ readIORef (speculating env))
-  if nested then pure API.TcPluginNoRewrite else rewriteFlag' env fam cls givens tys
-
-rewriteFlag' ::
-  OracleEnv ->
-  API.TyCon ->
-  API.Class ->
-  [API.Ct] ->
-  [API.Type] ->
-  API.TcPluginM 'API.Rewrite API.TcPluginRewriteResult
-rewriteFlag' env fam cls givens [t]
-  | GHC.noFreeVarsOfType t = do
-      decision <- decide []
-      case decision of
-        Defer -> pure API.TcPluginNoRewrite
-        _ -> do
-          loc <- API.rewriteEnvCtLoc <$> API.askRewriteEnv
-          reportDeclined env loc cls t decision
-          pure (rewriteTo (isYes decision))
-  -- Not ground, but never recordable whatever its unknowns are:
-  -- @NonTranslatable@ reduces to ''True' for the type as it stands (a list,
-  -- a function, …). Say so NOW, while GHC is still inferring the type of the
-  -- binding. Deferring would leave a @CanTrace@ constraint over the unknowns,
-  -- which GHC will not quantify over, so a closed binding such as @xs =
-  -- Nothing : xs@ would lose its generalisation, and a second use at another
-  -- type would not compile (#24). Never recordable is never reported
-  -- ('neverRecordable').
-  | otherwise = do
-      never <-
-        if cls /= describableClass env
-          then nonTranslatable env t
-          else pure False
-      if never
-        then pure (rewriteTo False)
-        else do
-          flavour <- GHC.re_flavour <$> API.askRewriteEnv
-          decision <- case flavour of
-            GHC.Wanted
-              | not (null givens)
-              , not (any (holdsFlag . API.ctPred) givens) ->
-                  decide (map API.ctPred givens)
-            _ -> pure Defer
-          case decision of
-            Defer -> pure API.TcPluginNoRewrite
-            _ -> do
-              loc <- API.rewriteEnvCtLoc <$> API.askRewriteEnv
-              reportDeclined env loc cls t decision
-              pure (rewriteTo (isYes decision))
+rewriteFlag env fam cls givens [t] = do
+  rewriteEnv <- API.askRewriteEnv
+  let
+    loc = API.rewriteEnvCtLoc rewriteEnv
+    wanted = case GHC.re_flavour rewriteEnv of
+      GHC.Wanted -> True
+      _ -> False
+    flag
+      | GHC.noFreeVarsOfType t = answer env loc givens cls t
+      -- Not ground, but never recordable whatever its unknowns are:
+      -- @NonTranslatable@ reduces to ''True' for the type as it stands (a
+      -- list, a function, …). Say so NOW, while GHC is still inferring the
+      -- type of the binding. Deferring would leave a @CanTrace@ constraint
+      -- over the unknowns, which GHC will not quantify over, so a closed
+      -- binding such as @xs = Nothing : xs@ would lose its generalisation,
+      -- and a second use at another type would not compile (#24). Never
+      -- recordable is never reported ('neverRecordable').
+      | otherwise = do
+          famEnvs <- GHC.tcGetFamInstEnvs
+          if cls /= describableClass env && nonTranslatable famEnvs (nonTranslatableTyCon env) t
+            then pure (Just False)
+            else
+              if wanted && not (null givens) && not (any (holdsFlag . API.ctPred) givens)
+                then answer env loc givens cls t
+                else pure Nothing
+  maybe API.TcPluginNoRewrite rewriteTo
+    <$> APIInternal.unsafeLiftTcM (unlessAsking env flag)
  where
-  decide givenPreds =
-    solvablePred
-      API.getInstEnvs
-      reduceFamily
-      (totalClassesOf env)
-      (APIInternal.unsafeLiftTcM . ghcUnsolved env givens)
-      givenPreds
-      fuel0
-      (GHC.mkClassPred cls [t])
   -- A given that holds this flag: GHC solves the wanted from it.
   holdsFlag given = case GHC.classifyPredType given of
     GHC.ClassPred _ args -> any (GHC.eqType (GHC.mkTyConApp fam [t])) args
@@ -368,7 +294,7 @@ rewriteFlag' env fam cls givens [t]
           (boolTy b)
       )
       []
-rewriteFlag' _ _ _ _ _ = pure API.TcPluginNoRewrite
+rewriteFlag _ _ _ _ _ = pure API.TcPluginNoRewrite
 
 --------------------------------------------------------------------------------
 -- Solver stage: stuck Auto{Trace,Probe} wanteds (givens available)
@@ -376,14 +302,8 @@ rewriteFlag' _ _ _ _ _ = pure API.TcPluginNoRewrite
 
 solveStuck :: OracleEnv -> API.TcPluginSolver
 solveStuck env givens wanteds = do
-  nested <- APIInternal.unsafeLiftTcM (GHC.liftIO $ readIORef (speculating env))
-  if nested then pure (API.TcPluginOk [] []) else solveStuck' env givens wanteds
-
-solveStuck' :: OracleEnv -> API.TcPluginSolver
-solveStuck' env givens wanteds = do
-  let givenPreds = map API.ctPred givens
-  stucks <- traverse (stuck givenPreds) wanteds
-  results <- traverse solve1 [x | Just x <- stucks]
+  decided <- catMaybes <$> traverse stuck wanteds
+  results <- traverse solve1 decided
   pure
     ( API.TcPluginOk
         (map fst results <> [(pluginOn ct, ct) | ct <- wanteds, isPluginRequired ct])
@@ -413,26 +333,15 @@ solveStuck' env givens wanteds = do
 
   -- Wanteds of shape @Auto{Trace,Probe} (Can{Trace,Probe} t) t@ whose flag
   -- is still stuck, paired with a decision for them.
-  stuck givenPreds ct =
+  stuck ct =
     case GHC.classifyPredType (API.ctPred ct) of
       GHC.ClassPred cls [flagTy, t]
         | Just (famTc, [t']) <- GHC.splitTyConApp_maybe flagTy
         , t' `GHC.eqType` t
-        , Just target <- dispatch cls famTc -> do
-            decision <-
-              solvablePred
-                API.getInstEnvs
-                reduceFamily
-                (totalClassesOf env)
-                (APIInternal.unsafeLiftTcM . ghcUnsolved env givens)
-                givenPreds
-                fuel0
-                (GHC.mkClassPred target [t])
-            case decision of
-              Defer -> pure Nothing
-              _ -> do
-                reportDeclined env (API.ctLoc ct) target t decision
-                pure (Just (ct, cls, t, isYes decision))
+        , Just target <- dispatch cls famTc ->
+            fmap (ct,cls,t,)
+              <$> APIInternal.unsafeLiftTcM
+                (unlessAsking env (answer env (API.ctLoc ct) givens target t))
       _ -> pure Nothing
 
   dispatch cls famTc
@@ -451,114 +360,101 @@ solveStuck' env givens wanteds = do
 -- Diagnostics
 --------------------------------------------------------------------------------
 
-{- | Report a binding that will NOT be traced (resp. probed), and the
-requirement that stopped it.
+{- | Report a binding that will NOT be traced (resp. probed), why, and what
+would change that.
 
-Two categories, because the reader needs to know which of these happened:
+Two categories, because the fix differs: @x-circuit-context-untraced@ for a
+missing instance, and @x-circuit-context-undecided@ for anything else GHC
+could not solve, or had to stop on. A declined description is not a lost
+signal: the binding is still recorded, as raw bits. So it has a category of
+its own, which @-Werror=x-circuit-context-untraced@ does not promote.
 
-* @x-circuit-context-untraced@ — the instance environment has no match. A
-  real answer, and the message ends with the fix.
-* @x-circuit-context-undecided@ — the oracle could not decide and fell back
-  to not tracing. This one may be a limitation of the approximation rather
-  than a fact about the type, so it is the one worth promoting to an error
-  (@-Werror=x-circuit-context-undecided@) on a design whose waveform is load
-  bearing.
-
-Both fall back to identity either way. @traceNamed@ is the escape hatch
-that takes @Traceable@ as a real constraint, so a binding whose type has no
-@Traceable@ instance is a compile error rather than a hole. A record with the
-generic instance, or a tuple, is traced field by field, though: a field that
-could have been recorded but cannot be only gets one of these warnings, and
-is a hole. A field no recorder could ever take gets none (see below).
-
-'Defer' is not reported at all: it is a round the solver will come back
-from, not an answer. Neither is a binding no recorder could ever take (see
-'neverRecordable'): a warning about it would have no fix.
+The binding falls back to identity in each case. @traceNamed@ is the escape
+hatch that takes @Traceable@ as a real constraint, so a binding whose type has
+no @Traceable@ instance is a compile error rather than a hole. A record with
+the generic instance, or a tuple, is traced field by field, though: a field
+that could have been recorded but cannot be only gets one of these warnings,
+and is a hole. A binding or field no recorder could ever take gets none (see
+'neverRecordable'): the warning would have no fix.
 -}
 reportDeclined ::
-  forall m.
-  (API.MonadTcPlugin m) =>
   OracleEnv ->
   API.CtLoc ->
   -- | @Traceable@, @Probeable@ or @Describable@ — what was asked for
   API.Class ->
   -- | the payload type
   API.Type ->
-  Decision ->
-  m ()
-reportDeclined env loc cls t = \case
-  -- A declined description is not a lost signal: the binding is still
-  -- recorded, as raw bits. So it gets its own category rather than
-  -- untraced/undecided, which mean "lost" and which
-  -- -Werror=x-circuit-context-untraced promotes.
-  NoInstance blame
-    | describing ->
-        say
-          Diag.Undescribed
-          [ "recorded as raw bits, not described: " <> Diag.renderPlain t
-          , "no instance for: " <> Diag.renderPlain blame
-          , if GHC.noFreeVarsOfType blame
-              then
-                "Derive or write a clash-shockwaves Waveform instance so a typed"
-                  <> " viewer shows its constructors and fields."
-              else
-                "Add the Waveform constraint to the enclosing signature (or"
-                  <> " derive the instance it needs) so a typed viewer shows its"
-                  <> " constructors and fields."
-          ]
-  GaveUp blame
-    | describing ->
-        say
-          Diag.Undescribed
-          [ "recorded as raw bits, not described: " <> Diag.renderPlain t
-          , "the oracle could not decide: " <> Diag.renderPlain blame
-          , "This may be a limit of the approximation rather than a fact about"
-              <> " the type."
-          , "Name the binding with traceSignalSW or probeSW, which take Waveform"
-              <> " as a real constraint, to find out which."
-          ]
-  NoInstance blame ->
-    unlessNeverRecordable blame $
-      say
-        Diag.Untraced
-        [ headline <> Diag.renderPlain t
-        , "no instance for: " <> Diag.renderPlain blame
-        , remedy blame
-        ]
-  GaveUp blame ->
-    unlessNeverRecordable blame $
-      say
-        Diag.Undecided
-        [ headline <> Diag.renderPlain t
-        , "the oracle could not decide: " <> Diag.renderPlain blame
-        , "This may be a limit of the approximation rather than a fact about"
-            <> " the type."
-        , "Name the binding with traceNamed, which takes Traceable as a real"
-            <> " constraint, to find out which."
-        ]
-  _ -> pure ()
+  Reason ->
+  GHC.TcM ()
+reportDeclined env loc cls t reason
+  | cls == describableClass env =
+      say Diag.Undescribed "recorded as raw bits, not described: "
+  | otherwise = do
+      famEnvs <- GHC.tcGetFamInstEnvs
+      unless (neverRecordable famEnvs env (not probing) t blamed) $
+        say category (if probing then "not probed: " else "not traced: ")
  where
-  -- A binding that could never be recorded in this mode, whatever instances
-  -- were in scope, is not reported: the warning would have no fix (see
-  -- 'neverRecordable').
-  unlessNeverRecordable blame act = do
-    never <- neverRecordable env (not probing) t blame
-    if never then pure () else act
+  probing = cls == probeableClass env
 
-  probing = GHC.getOccString (GHC.getName cls) == "Probeable"
-
-  say :: Diag.Category -> [String] -> m ()
-  say cat body =
-    APIInternal.unsafeLiftTcM (Diag.report spn cat body)
+  say cat headline = Diag.report spn cat ((headline <> Diag.renderPlain t) : why)
 
   -- 'ctLocSpan' is the REAL span; the diagnostic machinery takes the sum.
   spn = GHC.RealSrcSpan (GHC.ctLocSpan loc) Strict.Nothing
 
-  describing = GHC.getOccString (GHC.getName cls) == "Describable"
+  (category, blamed, why) = case reason of
+    NoInstance p ->
+      ( Diag.Untraced
+      , Just p
+      ,
+        [ "no instance for: " <> Diag.renderPlain p
+        , if cls == describableClass env then describeRemedy p else remedy p
+        ]
+      )
+    Unsolved p ->
+      ( Diag.Undecided
+      , Just p
+      , case typeErrorText p of
+          Just text
+            | Nothing <- stripPrefix unsatisfied text ->
+                ["GHC reports a custom type error: " <> text]
+          text ->
+            [ "GHC could not solve: "
+                <> fromMaybe (Diag.renderPlain p) (stripPrefix unsatisfied =<< text)
+            , "Add that constraint to the enclosing signature, or turn on a"
+                <> " solver plugin that proves it."
+            ]
+      )
+    Unfinished ->
+      ( Diag.Undecided
+      , Nothing
+      ,
+        [ "GHC's constraint solver reached a limit before it had an answer."
+        , "Raise -fconstraint-solver-iterations for this module."
+        ]
+      )
+  -- What GHC says of a comparison such as @1 <= n@ ('typeErrorText').
+  unsatisfied = "Cannot satisfy: "
 
-  headline
-    | probing = "not probed: "
-    | otherwise = "not traced: "
+{- | The text of a constraint that is a type error, or an @Assert@ with one:
+GHC leaves @1 <= n@ as an @Assert@ with the text @Cannot satisfy: 1 <= n@.
+-}
+typeErrorText :: API.PredType -> Maybe String
+typeErrorText p =
+  Diag.renderPlain . GHC.pprUserTypeErrorTy
+    <$> listToMaybe (mapMaybe GHC.userTypeError_maybe (p : args))
+ where
+  args = maybe [] snd (GHC.splitTyConApp_maybe p)
+
+-- | The next step for a payload that is recorded but has no description.
+describeRemedy :: API.PredType -> String
+describeRemedy blame
+  | GHC.noFreeVarsOfType blame =
+      "Derive or write a clash-shockwaves Waveform instance so a typed"
+        <> " viewer shows its constructors and fields."
+  | otherwise =
+      "Add the Waveform constraint to the enclosing signature (or"
+        <> " derive the instance it needs) so a typed viewer shows its"
+        <> " constructors and fields."
 
 {- | The next step for a binding that could have been recorded and was not,
 read off the requirement that stopped it. A requirement on a data type
@@ -641,39 +537,22 @@ type nobody declared is taken to be translatable, so a binding of it that
 cannot be recorded still warns.
 -}
 neverRecordable ::
-  (API.MonadTcPlugin m) =>
+  GHC.FamInstEnvs ->
   OracleEnv ->
   -- | 'True' for a trace, 'False' for a probe
   Bool ->
   -- | the declined type
   API.Type ->
-  -- | the requirement that stopped it
-  API.PredType ->
-  m Bool
-neverRecordable env tracing t blame = do
-  notTarget <-
-    if tracing
-      then not <$> reaches True isWire t
-      else reaches False isSequential t
-  if notTarget
-    then pure True
-    else or <$> traverse (nonTranslatable env) (t : blamed)
+  -- | the requirement that stopped it, if there is one
+  Maybe API.PredType ->
+  Bool
+neverRecordable famEnvs env tracing t blame =
+  not (hasTargetShape famEnvs tracing t)
+    || any (nonTranslatable famEnvs (nonTranslatableTyCon env)) (t : blamed)
  where
-  isWire = \case Wire -> True; _ -> False
-  isSequential = \case Wire -> True; ClockLine -> True; _ -> False
-  blamed = case GHC.classifyPredType blame of
-    GHC.ClassPred _ args -> filter (GHC.isLiftedTypeKind . GHC.typeKind) args
+  blamed = case GHC.classifyPredType <$> blame of
+    Just (GHC.ClassPred _ args) -> filter (GHC.isLiftedTypeKind . GHC.typeKind) args
     _ -> []
-
--- | @NonTranslatable ty@ reduces to ''True'.
-nonTranslatable :: (API.MonadTcPlugin m) => OracleEnv -> API.Type -> m Bool
-nonTranslatable env ty = do
-  famEnvs <- API.getFamInstEnvs
-  let
-    reduced =
-      GHC.reductionReducedType . GHC.normaliseType famEnvs GHC.Nominal $
-        GHC.mkTyConApp (nonTranslatableTyCon env) [ty]
-  pure (reduced `GHC.eqType` boolTy True)
 
 {- | Whether a binding of this type is one the recorder of this mode takes,
 as far as the type's shape and @NonTranslatable@ tell: 'neverRecordable'
@@ -689,19 +568,27 @@ recordableShape ::
   GHC.TcM Bool
 recordableShape nonTranslatableTc tracing t = do
   famEnvs <- GHC.tcGetFamInstEnvs
-  let
-    reduce tc args =
-      pure (GHC.reductionReducedType <$> GHC.reduceTyFamApp_maybe famEnvs GHC.Nominal tc args)
-    reach = reachesWith (layerWith reduce)
-    declined =
-      GHC.reductionReducedType
-        (GHC.normaliseType famEnvs GHC.Nominal (GHC.mkTyConApp nonTranslatableTc [t]))
-        `GHC.eqType` boolTy True
-  target <-
-    if tracing
-      then reach True (\case Wire -> True; _ -> False) t
-      else not <$> reach False (\case Wire -> True; ClockLine -> True; _ -> False) t
-  pure (target && not declined)
+  pure $
+    hasTargetShape famEnvs tracing t && not (nonTranslatable famEnvs nonTranslatableTc t)
+
+-- | @NonTranslatable ty@ reduces to ''True'.
+nonTranslatable :: GHC.FamInstEnvs -> API.TyCon -> API.Type -> Bool
+nonTranslatable famEnvs nonTranslatableTc ty =
+  reduced famEnvs (GHC.mkTyConApp nonTranslatableTc [ty]) `GHC.eqType` boolTy True
+
+-- | A type with its type families reduced.
+reduced :: GHC.FamInstEnvs -> API.Type -> API.Type
+reduced famEnvs = GHC.reductionReducedType . GHC.normaliseType famEnvs GHC.Nominal
+
+{- | Whether a type holds what this mode records: a signal for a trace
+('True'), and neither a signal nor a clock for a probe. Where the fields
+cannot be seen, it does: that keeps the binding reported.
+-}
+hasTargetShape :: GHC.FamInstEnvs -> Bool -> API.Type -> Bool
+hasTargetShape famEnvs tracing t
+  | tracing = reaches famEnvs True (\case Wire -> True; _ -> False) t
+  | otherwise =
+      not (reaches famEnvs False (\case Wire -> True; ClockLine -> True; _ -> False) t)
 
 -- | What a type is made of, one constructor layer down.
 data Layer
@@ -725,35 +612,27 @@ data Layer
     -}
     Opaque
 
-layer :: (API.MonadTcPlugin m) => API.Type -> m Layer
-layer = layerWith reduceFamily
-
--- | 'layer', reducing type families with the given function.
-layerWith ::
-  (Monad m) => (API.TyCon -> [API.Type] -> m (Maybe API.Type)) -> API.Type -> m Layer
-layerWith reduce = go (10 :: Int)
+layer :: GHC.FamInstEnvs -> API.Type -> Layer
+layer famEnvs ty0
+  | GHC.isFunTy ty || GHC.isForAllTy ty = Computation
+  | Just (tc, args) <- GHC.splitTyConApp_maybe ty = tyCon tc args
+  | otherwise = Opaque
  where
-  go fuel ty
-    | GHC.isFunTy ty || GHC.isForAllTy ty = pure Computation
-    | Just (tc, args) <- GHC.splitTyConApp_maybe ty = tyCon fuel tc args
-    | otherwise = pure Opaque
+  ty = reduced famEnvs ty0
 
-  tyCon fuel tc args
-    | GHC.isTypeFamilyTyCon tc =
-        if fuel <= 0
-          then pure Opaque
-          else maybe (pure Opaque) (go (fuel - 1)) =<< reduce tc args
-    | clashSignal "Signal" = pure Wire
-    | clashSignal "Clock" = pure ClockLine
-    | GHC.isPrimTyCon tc = pure Primitive
+  tyCon tc args
+    | GHC.isTypeFamilyTyCon tc = Opaque
+    | clashSignal "Signal" = Wire
+    | clashSignal "Clock" = ClockLine
+    | GHC.isPrimTyCon tc = Primitive
     | Just dcs <- GHC.tyConDataCons_maybe tc =
-        pure . Algebraic $
+        Algebraic
           [ GHC.scaledThing f
           | dc <- dcs
           , let exs = GHC.mkTyCoVarTys (GHC.dataConExTyCoVars dc)
           , f <- GHC.dataConInstOrigArgTys dc (args <> exs)
           ]
-    | otherwise = pure Opaque
+    | otherwise = Opaque
    where
     clashSignal nm =
       GHC.getOccString tc == nm
@@ -775,26 +654,20 @@ budget ran out. Any other argument is kept, a promoted one included: a type
 family can choose a field's type by it (@X 'True@ holding a signal where
 @X 'False@ does not), so the two are different types to the walk.
 -}
-reaches :: (API.MonadTcPlugin m) => Bool -> (Layer -> Bool) -> API.Type -> m Bool
-reaches = reachesWith layer
-
--- | 'reaches', reading each layer with the given function.
-reachesWith ::
-  (Monad m) => (API.Type -> m Layer) -> Bool -> (Layer -> Bool) -> API.Type -> m Bool
-reachesWith layerOf blind hit t0 = go walkFuel [] [t0]
+reaches :: GHC.FamInstEnvs -> Bool -> (Layer -> Bool) -> API.Type -> Bool
+reaches famEnvs blind hit t0 = go walkFuel [] [t0]
  where
-  go _ _ [] = pure False
+  go _ _ [] = False
   go fuel seen (t : rest)
-    | fuel <= 0 = pure blind
+    | fuel <= 0 = blind
     | Just k <- key t, any (sameKey k) seen = go (fuel - 1) seen rest
-    | otherwise = do
-        l <- layerOf t
+    | otherwise =
         let seen' = maybe seen (: seen) (key t)
-        case l of
-          _ | hit l -> pure True
-          Opaque | blind -> pure True
-          Algebraic fs -> go (fuel - 1) seen' (fs <> rest)
-          _ -> go (fuel - 1) seen' rest
+         in case layer famEnvs t of
+              l | hit l -> True
+              Opaque | blind -> True
+              Algebraic fs -> go (fuel - 1) seen' (fs <> rest)
+              _ -> go (fuel - 1) seen' rest
 
   key t = case GHC.splitTyConApp_maybe t of
     Just (tc, args) -> Just (tc, filter mayHoldData args)
@@ -810,322 +683,169 @@ reachesWith layerOf blind hit t0 = go walkFuel [] [t0]
      in not (k `GHC.eqType` GHC.naturalTy || k `GHC.eqType` GHC.typeSymbolKind)
 
 --------------------------------------------------------------------------------
--- Solvability approximation
+-- The decision
 --------------------------------------------------------------------------------
 
-{- | One type-family reduction step, as 'solvablePred' wants it: the reduced
-type, or 'Nothing' where no equation matches.
+{- | The flag for @cls t@, or 'Nothing' to be asked again later. A 'False' is
+reported at the location.
 -}
-reduceFamily ::
-  (API.MonadTcPlugin m) => API.TyCon -> [API.Type] -> m (Maybe API.Type)
-reduceFamily tc args =
-  fmap GHC.reductionReducedType <$> API.matchFam tc args
+answer ::
+  OracleEnv ->
+  API.CtLoc ->
+  [API.Ct] ->
+  API.Class ->
+  API.Type ->
+  GHC.TcM (Maybe Bool)
+answer env loc givens cls t = do
+  decision <- decide env givens cls t
+  case decision of
+    Defer -> pure Nothing
+    Yes -> pure (Just True)
+    No reason -> Just False <$ reportDeclined env loc cls t reason
 
-{- | The flag-dispatch classes, whose constraints are total (see the guard in
-'solvablePred').
+-- | 'Nothing' while GHC works on a question of this plugin ('speculating').
+unlessAsking :: OracleEnv -> GHC.TcM (Maybe a) -> GHC.TcM (Maybe a)
+unlessAsking env act = do
+  asking <- GHC.liftIO (readIORef (speculating env))
+  if asking then pure Nothing else act
+
+{- | The classes whose constraints always hold in the program, and that GHC
+leaves unsolved when the oracle asks it ('ghcUnsolved'), because this plugin
+stays out of that solve.
+
+@AutoTrace (CanTrace c) c@ holds for EVERY @c@: the ''False' instance matches
+any type, and the plugin picks the ''True' one only when that holds.
+Composite 'Clash.CircuitContext.Auto.Traceable' instances carry the
+requirements of their fields in this form, so that a field that cannot be
+recorded is left out on its own. To count such a leftover as a failure would
+decline every tuple and every record.
 -}
-totalClassesOf :: OracleEnv -> [API.Class]
-totalClassesOf env =
-  [autoTraceClass env, autoProbeClass env, autoDescribeClass env, turnOnThePluginClass env]
-
-fuel0 :: Int
-fuel0 = 20
+alwaysHolds :: OracleEnv -> API.PredType -> Bool
+alwaysHolds env pred0 = case GHC.classifyPredType pred0 of
+  GHC.ClassPred cls _ ->
+    cls
+      `elem` [ autoTraceClass env
+             , autoProbeClass env
+             , autoDescribeClass env
+             , turnOnThePluginClass env
+             ]
+  _ -> False
 
 boolTy :: Bool -> API.Type
 boolTy True = GHC.mkTyConTy GHC.promotedTrueDataCon
 boolTy False = GHC.mkTyConTy GHC.promotedFalseDataCon
 
-{- | The oracle's answer about one requirement.
-
-Both negative answers carry the requirement they stopped at, which is the
-difference between "this will not be traced" and a message a reader can act
-on: for @Signal dom (Maybe (Packet dimX dimY))@ the blame is @BitPack
-(Packet dimX dimY)@ (write the instance), for a size-polymorphic payload it
-is the @KnownNat@ or @1 <= n@ the oracle cannot discharge (name it with an
-explicit 'Clash.CircuitContext.Core.traceSignalC' instead).
-
-They are kept APART because they mean different things. 'NoInstance' is a
-proof; 'GaveUp' is this approximation reaching its limit, and a wire lost to
-it is a bug in the oracle as often as it is a fact about the design.
--}
+-- | The oracle's answer about one type.
 data Decision
   = Yes
-  | {- | PROVED unsolvable — the instance environment has no match for this
-    requirement. An answer.
-    -}
-    NoInstance API.PredType
-  | {- | The oracle GAVE UP on this requirement: fuel exhausted, a predicate
-    that is not a class (a type family such as the @Assert@ behind
-    @1 <= n@), an ambiguous instance match, a literal-only class at a
-    non-literal. Falls back the same way a 'NoInstance' does, but it is not
-    an answer, and saying so is the difference between a limitation the
-    reader can work around and one that hides.
-    -}
-    GaveUp API.PredType
-  | {- | Not an answer at all: metavariables present, or a skolem-involving
-    negative in a givens-free round (see the module header). The solver
-    will ask again.
+  | No Reason
+  | {- | Not an answer at all: metavariables present, or a negative about a
+    type variable in a round without givens (see the module header). The
+    solver will ask again.
     -}
     Defer
 
-isYes :: Decision -> Bool
-isYes Yes = True
-isYes _ = False
-
-{- | Approximate whether @pred@ is solvable given the in-scope given
-predicates.
-
-Monadic over the instance-environment fetch, re-read at EVERY lookup:
-classifying a matched instance's context forces lazy interface loading as a
-side effect (e.g. @instance BitPack Int@'s home module), so a single
-snapshot taken up front can miss instances that are visible by the time the
-recursion needs them — observed as a wrong ''False' on the module's very
-first oracle query.
+{- | Why GHC does not solve @Traceable t@. The constraint is the one GHC was
+left with, which is what makes the message one a reader can act on: for
+@Signal dom (Maybe (Packet dimX dimY))@ it is @BitPack (Packet dimX dimY)@
+(write the instance), for a size-polymorphic payload the @KnownNat@ or @1 <=
+n@ that the signature does not give.
 -}
-solvablePred ::
-  (Monad m) =>
-  m GHC.InstEnvs ->
-  {- | One-step type-family reduction, for a constraint that is not a class
-  constraint: the @Assert@ behind @1 <= 4096@ reduces to the empty
-  constraint, which holds. Without it such a constraint looks like one
-  nothing can be known about, and only GHC is asked ('ghcUnsolved').
-  -}
-  (API.TyCon -> [API.Type] -> m (Maybe API.Type)) ->
-  {- | The flag-dispatch classes (@AutoTrace@\/@AutoProbe@), which are TOTAL:
-  see the note at the guard that uses this.
-  -}
-  [API.Class] ->
-  {- | What GHC leaves unsolved of a constraint under the givens, without
-  committing anything (none: it holds): see 'ghcUnsolved'. Asked about
-  @KnownNat@ of anything but a literal or a variable, about side conditions
-  such as @1 <= n@, which the typelits plugins prove, or do not, and about a
-  class constraint whose instance the oracle cannot pick.
-  -}
-  (API.PredType -> m [API.PredType]) ->
-  [API.PredType] ->
-  Int ->
-  API.PredType ->
-  m Decision
-solvablePred getEnvs reduceFam totalClasses unsolved givenPreds = go
- where
-  go fuel pred0
-    | fuel <= 0 = pure (gaveUp pred0)
-    | hasMetas pred0 = pure Defer
-    | any (GHC.eqType pred0) givenPreds = pure Yes
-    | otherwise = case GHC.classifyPredType pred0 of
-        GHC.ClassPred cls args
-          -- @AutoTrace (CanTrace c) c@ is solvable for EVERY c: the
-          -- 'AutoTrace' ''False' instance matches any type with no context,
-          -- and the ''True' one applies exactly when this oracle answers
-          -- yes. So answer yes directly.
-          --
-          -- Recursing instead would answer a conservative NO, because the
-          -- flag is a stuck family application and both 'AutoTrace'
-          -- instances then look like candidates — not the unique match
-          -- 'byInstance' requires. That matters because composite
-          -- @Traceable@ instances carry their fields' requirements in this
-          -- form, precisely so an untraceable field degrades on its own:
-          -- a conservative NO here would make every tuple and record
-          -- untraceable.
-          | cls `elem` totalClasses -> pure Yes
-          | GHC.getName cls == GHC.knownNatClassName
-          , [n] <- args ->
-              knownNat fuel cls n
-          | GHC.getName cls == GHC.knownSymbolClassName ->
-              pure (litOr (all (isJust . GHC.isStrLitTy) args) pred0)
-          | GHC.getName cls == GHC.typeableClassName ->
-              pure (litOr (GHC.noFreeVarsOfType pred0) pred0)
-          | otherwise -> byInstance fuel cls args pred0
-        -- Not a class constraint: an equality, or a type family such as the
-        -- @Assert@ behind @1 <= n@. Reduce it and look again — @1 <= 4096@
-        -- normalises to the empty constraint, which is a real Yes — and only
-        -- give up when it will not budge. Nothing on this path is ever a
-        -- proof of failure: not understanding a constraint says nothing about
-        -- whether it holds.
-        _ -> do
-          reduced <- normalise fuel pred0
-          if GHC.eqType reduced pred0
-            then byGhc fuel pred0
-            else
-              if emptyConstraint reduced
-                then pure Yes
-                else reblame pred0 <$> go (fuel - 1) reduced
-
-  litOr True _ = Yes
-  litOr False pred0 = gaveUp pred0
-
-  -- @KnownNat n@: a literal is known, and a given is known (caught by the
-  -- eqType check above). Anything else is asked of GHC, with the plugins
-  -- loaded for the module: a type family (@BitSize (Unsigned n)@, which is
-  -- @n@ under a given @KnownNat n@), or arithmetic (@n + 1@, @CLog 2 n@) that
-  -- only a solver plugin (ghc-typelits-knownnat) knows, under side conditions
-  -- (@1 <= n@ for @CLog 2 n@). A yes is a promise that GHC will find the
-  -- evidence, so the oracle does not predict what GHC or a plugin proves: it
-  -- asks. Do not reduce the family here and ask about the result directly:
-  -- that skips the comparison with the givens, and a given @KnownNat n@
-  -- becomes a claimed proof that there is none.
-  knownNat fuel cls n0
-    | Just _ <- GHC.isNumLitTy n = pure Yes
-    -- A bare type variable with no matching given: there is genuinely no
-    -- evidence for it, and no solver plugin can conjure one. THIS is the
-    -- proof.
-    | isJust (GHC.getTyVar_maybe n) = pure (noInstance (GHC.mkClassPred cls [n]))
-    | otherwise = byGhc fuel (GHC.mkClassPred cls [n])
-   where
-    n = GHC.expandTypeSynonyms n0
-
-  -- Yes when GHC solves it. Otherwise the class constraints GHC left
-  -- unsolved are asked about in turn, which blames the one that failed, and
-  -- keeps a proof a proof: @KnownNat (n + m)@ without @KnownNat m@ leaves
-  -- @KnownNat m@, of which there is no instance. Without such a class
-  -- constraint, or when the oracle would say yes to all of them (GHC did
-  -- not), the oracle gives up on the constraint it asked about: not knowing
-  -- whether it holds is not a proof that it does not. A residual side
-  -- condition is not blamed: GHC returns @1 <= n@ as the @Assert@ it reduced
-  -- it to, which the reader never typed.
-  byGhc fuel pred0 = do
-    rest <- unsolved pred0
-    case rest of
-      [] -> pure Yes
-      _ -> do
-        ds <-
-          traverse
-            (go (fuel - 1))
-            [r | r <- rest, isClassPred r, not (GHC.eqType r pred0)]
-        pure $ case conj ds of
-          d@(NoInstance _) -> d
-          d@(GaveUp _) -> d
-          _ -> gaveUp pred0
-  isClassPred r = case GHC.classifyPredType r of
-    GHC.ClassPred _ _ -> True
-    _ -> False
-
-  {- Bottom-up type-family normalisation, fuel-bounded. 'API.matchFam' takes
-  ONE step and matches only against already-reduced arguments, so
-  @Assert (1 <=? 4096) msg@ needs its argument reduced before the @Assert@
-  equation applies at all — which is why this recurses into the arguments
-  first rather than just calling matchFam at the root. -}
-  normalise fuel ty
-    | fuel <= 0 = pure ty
-    | Just (tc, args) <- GHC.splitTyConApp_maybe ty = do
-        args' <- traverse (normalise (fuel - 1)) args
-        if GHC.isTypeFamilyTyCon tc
-          then do
-            step <- reduceFam tc args'
-            case step of
-              Just ty' -> normalise (fuel - 1) ty'
-              Nothing -> pure (GHC.mkTyConApp tc args')
-          else pure (GHC.mkTyConApp tc args')
-    | otherwise = pure ty
-
-  {- Report the requirement the DESIGNER wrote, not the normal form this
-  oracle reduced it to. Normalising is an internal step; blaming
-  @Assert (OrdCond (CmpNat 1 n) 'True 'True 'False) (TypeError …)@ when the
-  signature says @1 <= n@ hands the reader a type they never typed. -}
-  reblame orig = \case
-    GaveUp _ -> gaveUp orig
-    NoInstance _ -> noInstance orig
-    other -> other
-
-  -- @() :: Constraint@, what a discharged @Assert@ reduces to.
-  emptyConstraint ty = case GHC.splitTyConApp_maybe ty of
-    Just (tc, []) -> GHC.isCTupleTyConName (GHC.getName tc)
-    _ -> False
-
-  byInstance fuel cls args pred0 = do
-    found <- lookupInstance cls args
-    case found of
-      Picked theta -> conj <$> traverse (go (fuel - 1)) theta
-      NoMatch -> pure (noInstance pred0)
-      -- Instances exist; the oracle could not pick one, so it asks GHC.
-      -- Reporting this as "no instance" would be a lie the reader cannot
-      -- check, and giving up declines what GHC solves: the 'Show' instance
-      -- of 'Fixed', which every 'Fixed' 'Waveform' needs, has a variable
-      -- that its head does not fix (@size ~ (int + frac)@ in its context).
-      NoPick -> byGhc fuel pred0
-
-  -- GHC picks an instance only when it is the one match AND no other
-  -- instance could match once the type's variables are known (a potential
-  -- unifier: @BitPack (T Int)@ beside @BitPack (T a)@, for @T b@). With one,
-  -- GHC reports overlapping instances, so the oracle picks none either.
-  lookupInstance cls args = do
-    ienvs <- getEnvs
-    pure $ case GHC.lookupInstEnv False ienvs cls args of
-      ([(inst, dfunTys)], unifiers, _)
-        | GHC.nullUnifiers unifiers
-        , Just tys <- sequence dfunTys ->
-            let
-              (tvs, theta, _, _) = GHC.instanceSig inst
-             in
-              Picked (GHC.substTheta (GHC.zipTvSubst tvs tys) theta)
-      ([], _, _) -> NoMatch
-      _ -> NoPick
-
-  -- All must hold. A proof of failure outranks a give-up (the conjunction
-  -- definitely fails, and the proof is the better blame), and both outrank a
-  -- defer. The FIRST of a kind is the one reported: it is the requirement
-  -- written leftmost in the instance context, which is where a reader looks
-  -- first.
-  conj ds
-    | (blame : _) <- [p | NoInstance p <- ds] = NoInstance blame
-    | (blame : _) <- [p | GaveUp p <- ds] = GaveUp blame
-    | all isYes ds = Yes
-    | otherwise = Defer
-
-  -- A negative involving skolems is only trustworthy when givens were
-  -- actually present (simplifyInfer rounds have none).
-  noInstance = negativeOr NoInstance
-  gaveUp = negativeOr GaveUp
-
-  negativeOr mk pred0
-    | hasSkolems pred0, null givenPreds = Defer
-    | otherwise = mk pred0
-
--- | What instance resolution makes of a class constraint.
-data Lookup
-  = -- | One instance applies: its context, instantiated.
-    Picked [API.PredType]
-  | -- | No instance matches.
-    NoMatch
-  | {- | Instances match, but the oracle cannot pick one: more than one
-    matches, another might once the type's variables are known, or the one
-    match has a variable that the constraint does not fix.
+data Reason
+  = -- | No instance matches this constraint.
+    NoInstance API.PredType
+  | {- | GHC could not solve this constraint, and a missing instance is not
+    the reason: a side condition (@1 <= n@), a width from arithmetic
+    (@KnownNat (n + 1)@), or instances that overlap.
     -}
-    NoPick
+    Unsolved API.PredType
+  | {- | GHC stopped at its limit on rounds (@-fconstraint-solver-iterations@),
+    and nothing else is known to be in the way.
+    -}
+    Unfinished
+
+{- | Whether @cls t@ holds under the givens: GHC decides ('ghcUnsolved').
+
+A negative that blames a type variable counts only when there are givens
+(the rounds of @simplifyInfer@ have none). Of the constraints GHC left
+unsolved, one without an instance is blamed before any other.
+-}
+decide :: OracleEnv -> [API.Ct] -> API.Class -> API.Type -> GHC.TcM Decision
+decide env givens cls t
+  | hasMetas t = pure Defer
+  | otherwise =
+      ask >>= \case
+        Just [] -> pure Yes
+        Just rest -> blame rest
+        Nothing
+          | tooEarly t -> pure Defer
+          -- Ask again with more rounds, for the reason only: the program has
+          -- to be solved under the module's own limit, so a yes is no yes.
+          | otherwise ->
+              GHC.updTopFlags (\flags -> flags{GHC.solverIterations = 20}) ask >>= \case
+                Just rest@(_ : _) -> blame rest
+                _ -> pure (No Unfinished)
+ where
+  ask =
+    fmap (filter (not . alwaysHolds env)) <$> ghcUnsolved env givens (GHC.mkClassPred cls [t])
+  tooEarly ty = null givens && hasSkolems ty
+  blame rest = do
+    instEnvs <- GHC.tcGetInstEnvs
+    pure $ case partition (hasNoInstance instEnvs) (filter (not . tooEarly) rest) of
+      (p : _, _) -> No (NoInstance p)
+      (_, p : _) -> No (Unsolved p)
+      _ -> Defer
+
+{- | Whether no instance matches. GHC solves 'GHC.TypeLits.KnownNat' without
+instances: there is none for a variable, and arithmetic is not a question of
+instances.
+-}
+hasNoInstance :: GHC.InstEnvs -> API.PredType -> Bool
+hasNoInstance instEnvs pred0 = case GHC.classifyPredType pred0 of
+  GHC.ClassPred cls [n]
+    | GHC.getName cls == GHC.knownNatClassName -> isJust (GHC.getTyVar_maybe n)
+  GHC.ClassPred cls args
+    | ([], _, _) <- GHC.lookupInstEnv False instEnvs cls args -> True
+  _ -> False
 
 {- | What GHC leaves unsolved of @pred@ under @givens@: none when it holds.
 The constraint solver runs on them as it would on the program, with every
-plugin loaded for the module (the typelits ones prove the requirements this
-is for), and its result is thrown away. Nothing is committed: the solve has
-an inert set and evidence bindings of its own, and a constraint with a
-metavariable (which it could unify) is never asked about.
+plugin loaded for the module and under the module's limit on rounds, and its
+result is thrown away. So a yes is what GHC proves, not a prediction of it.
+'Nothing' when GHC stopped at a limit, so there is no answer. (A larger limit
+here would answer yes to what the program then cannot solve.)
+
+Nothing is committed: the solve has an inert set and evidence bindings of its
+own, and no constraint or given with a metavariable (which it could unify)
+takes part.
 
 This plugin is loaded too, so it would be asked again while GHC solves the
 givens; 'speculating' keeps it out of that solve. This is
 'GHC.Tc.Solver.tcCheckWanteds' (the same from GHC 9.6 to 9.12), returning
 what is left over rather than whether anything is.
 -}
-ghcUnsolved :: OracleEnv -> [API.Ct] -> API.PredType -> GHC.TcM [API.PredType]
-ghcUnsolved env givens pred0
-  | any hasMetas (pred0 : map API.ctPred givens) = pure [pred0]
-  | otherwise = do
-      GHC.liftIO (writeIORef (speculating env) True)
-      -- A solve that does not finish (GHC's limit on its rounds) reports an
-      -- error: it belongs to this question, not to the program.
-      result <- GHC.tryM . GHC.discardErrs $ do
-        inerts <- GHC.tcCheckGivens GHC.emptyInert (GHC.listToBag (map GHC.ctEvId givens))
-        case inerts of
-          Just is -> do
-            cts <- GHC.newWanteds GHC.PatCheckOrigin [pred0]
-            (wc, _) <- GHC.runTcSInerts is (GHC.solveWanteds (GHC.mkSimpleWC cts))
-            pure $
-              if GHC.isSolvedWC wc
-                then []
-                else [GHC.ctPred ct | ct <- GHC.bagToList (GHC.wc_simple wc)] <> [pred0]
-          -- The givens contradict each other: nothing here is reachable.
-          Nothing -> pure [pred0]
-      GHC.liftIO (writeIORef (speculating env) False)
-      pure (either (const [pred0]) id result)
+ghcUnsolved :: OracleEnv -> [API.Ct] -> API.PredType -> GHC.TcM (Maybe [API.PredType])
+ghcUnsolved env givens pred0 = do
+  GHC.liftIO (writeIORef (speculating env) True)
+  -- An error is GHC stopping at a limit. It belongs to this question, not to
+  -- the program, so 'GHC.tryTc' keeps it out of the module's errors.
+  (result, msgs) <- GHC.tryTc $ do
+    -- No inert set: the givens contradict each other, so this code is
+    -- unreachable. Ask without them.
+    inerts <-
+      GHC.tcCheckGivens GHC.emptyInert . GHC.listToBag $
+        [GHC.ctEvId ct | ct <- givens, not (hasMetas (API.ctPred ct))]
+    wanteds <- GHC.newWanteds GHC.PatCheckOrigin [pred0]
+    unsolvedIn . fst
+      <$> GHC.runTcSInerts
+        (fromMaybe GHC.emptyInert inerts)
+        (GHC.solveWanteds (GHC.mkSimpleWC wanteds))
+  GHC.liftIO (writeIORef (speculating env) False)
+  pure (if GHC.errorsOrFatalWarningsFound msgs then Nothing else result)
+ where
+  unsolvedIn wc =
+    map GHC.ctPred (GHC.bagToList (GHC.wc_simple wc))
+      <> concatMap (unsolvedIn . GHC.ic_wanted) (GHC.bagToList (GHC.wc_impl wc))
 
 hasMetas :: API.PredType -> Bool
 hasMetas = GHC.anyFreeVarsOfType (\v -> GHC.isTyVar v && GHC.isMetaTyVar v)

@@ -36,15 +36,16 @@ Five categories, because they differ in how likely each is to be a defect:
   helper flattening into its caller, a step function with nothing to probe),
   which is why it is its own category.
 
-[@x-circuit-context-undecided@] The traceability oracle could not decide, and
-  fell back to NOT tracing. This is the category that matters most: the oracle
-  approximates instance solvability, and a decision it could not reach is a
-  limitation of the approximation, not a fact about your types. Promote this
-  one to an error on a design whose waveform you depend on.
+[@x-circuit-context-undecided@] GHC could not solve what recording a binding
+  needs, and a missing instance is not the reason: a side condition (@1 <=
+  n@), a width from arithmetic (@KnownNat (n + 1)@), instances that overlap,
+  or a limit of the constraint solver. The binding is NOT recorded. The
+  message names the constraint. Promote this one to an error on a design
+  whose waveform you depend on.
 
-[@x-circuit-context-untraced@] The oracle
-  found no instance for a binding that could have been recorded. A real
-  answer, and the message names the instance or constraint that would fix it.
+[@x-circuit-context-untraced@] There is no instance for a binding that could
+  have been recorded. The message names the instance or constraint that would
+  fix it.
   Also a closed local binding without a signature that the renamer left
   alone and GHC did not generalise: the message names the signature that
   records it (see "Clash.CircuitContext.Plugin.Closed").
@@ -55,7 +56,7 @@ Five categories, because they differ in how likely each is to be a defect:
 
 [@x-circuit-context-undescribed@] The signal IS recorded, but as raw bits:
   its payload has 'BitPack' and no @clash-shockwaves@ @Waveform@ instance (or
-  the oracle could not decide one), so a typed viewer cannot show its
+  GHC could not solve what it needs), so a typed viewer cannot show its
   constructors and fields. Nothing is lost, which is why this is not
   @untraced@ and why @-Werror=x-circuit-context-untraced@ ignores it. The fix
   is usually one derived instance; silence the category if raw bits are what

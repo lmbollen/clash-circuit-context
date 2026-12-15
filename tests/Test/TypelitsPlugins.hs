@@ -55,6 +55,7 @@ import qualified Test.GivenWidths as GivenWidths
 import qualified Test.LowerBounds as LowerBounds
 import Test.RewriterShapes (stepped)
 import qualified Test.SideConditions as SideConditions
+import qualified Test.SolverLimit as SolverLimit
 
 -- | A pointer one bit wider than its address: the width is @aw + 1@.
 ptr ::
@@ -190,6 +191,8 @@ main = do
               P.+ P.length (P.show (sampleN 2 (withSys (GivenWidths.triple @5 (pure (3, True, 2))))))
               P.+ P.length
                 (P.show (sampleN 2 (withSys (GivenWidths.beat @5 @8 (pure (1, 0.5, 2, -0.5))))))
+              P.+ P.length
+                (P.show (sampleN 2 (withSys (GivenWidths.familyField (pure (GivenWidths.Coded 3 1))))))
           )
       )
   check "the given-widths run finished" (P.either (P.const False) (P.const True) r6)
@@ -202,8 +205,24 @@ main = do
           (name <> " is recorded and described")
           (P.lookup name described6 P.== P.Just P.True)
     )
-    ["fg", "fp", "tr", "bt"]
+    ["fg", "fp", "tr", "bt", "ff"]
   discardRecording rec6
+
+  -- A signal that GHC can record only in more rounds than its module allows
+  -- is not recorded ("Test.SolverLimit").
+  (r7, rec7) <-
+    withRecording
+      (Just "waveforms/typelits-plugins-solver-limit.spill")
+      ( evaluate
+          ( P.length
+              (P.show (sampleN 2 (SolverLimit.beat @5 @8 (pure (1, 0.5, 2, -0.5)))))
+          )
+      )
+  check "the solver-limit run finished" (P.either (P.const False) (P.const True) r7)
+  check
+    "bt is not recorded under a lower limit"
+    ("bt" `P.notElem` [leaf (signalKey s) | s <- recordedSignals rec7])
+  discardRecording rec7
  where
   withSys :: ((HiddenClockResetEnable System) => r) -> r
   withSys = withClockResetEnable clockGen resetGen enableGen

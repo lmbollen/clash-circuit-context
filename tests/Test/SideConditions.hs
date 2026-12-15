@@ -40,8 +40,8 @@ addrOf _ = pure (errorX "address")
 {-# OPAQUE addrOf #-}
 
 {- | @KnownNat (CLog 2 n)@ needs @1 <= n@, which the signature does not
-give: @addr@ is not recorded, and the plugin says the oracle could not
-decide @1 <= n@.
+give: @addr@ is not recorded, and the plugin says that GHC could not solve
+@1 <= n@.
 -}
 unchecked ::
   (HasCircuitContext, KnownNat n) => SNat n -> Signal System (BitVector (CLog 2 n))
