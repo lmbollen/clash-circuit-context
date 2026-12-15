@@ -37,7 +37,7 @@ main :: IO ()
 main = do
   -- A test that runs in a process of its own ("Test.Child") runs this
   -- executable again, which then runs only that test's child.
-  child <- childMain Test.Formats.children
+  child <- childMain (Test.Formats.children <> Test.Memory.children)
   unless child $ do
     Example.Hedgehog.scrubExamples
     suite

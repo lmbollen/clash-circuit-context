@@ -150,6 +150,8 @@ module Clash.CircuitContext.Internal.Recorder (
 
   -- * A finished recording
   Recording (..),
+  Luts,
+  Encoded,
   holdsCycles,
   RecordedSignal (..),
   Chunk,
@@ -195,7 +197,7 @@ import Data.Ix (rangeSize)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
-import qualified Data.Set as Set
+import Data.String (fromString)
 import Data.Word (Word64, Word8)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
@@ -218,11 +220,13 @@ import System.IO.Unsafe (unsafeInterleaveIO)
 
 import qualified Control.Exception as Exception
 import qualified Data.Aeson as Json
+import qualified Data.Aeson.Encoding as Encoding
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Char8 as ByteStringChar8
 import qualified Data.ByteString.Internal as ByteString (create)
 import qualified Data.ByteString.Lazy as ByteStringLazy
+import qualified Data.ByteString.Short as ShortByteString
 import qualified Data.ByteString.Unsafe as ByteString
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -311,11 +315,9 @@ data Recorder = Recorder
   , rStore :: MVar Store
   , rSignals :: IORef [Sig]
   -- ^ Every signal registered, newest first.
-  , rLuts :: IORef [ByteString.ByteString]
-  -- ^ The lookup-table entries, as JSON, newest first.
-  , rLutSeen :: IORef (Map.Map TypeName (Set.Set BitList))
-  {- ^ The patterns of each lookup table that have an entry in 'rLuts'. A
-  pattern gets its entry once, whichever signal or field takes it first.
+  , rLuts :: IORef Luts
+  {- ^ The lookup-table entries made so far. A pattern gets its entry once,
+  whichever signal or field takes it first.
   -}
   , rNextId :: IORef Int
   , rHalt :: IORef (Maybe Halt)
@@ -433,7 +435,6 @@ newRecorder spill start = do
   rec <-
     Recorder spill start
       <$> newMVar store
-      <*> newIORef []
       <*> newIORef []
       <*> newIORef Map.empty
       <*> newIORef 0
@@ -953,41 +954,57 @@ withRecords (InRegion Nothing _) _ =
 signal's description has lookup tables. One that throws breaks the
 description ('ssBroken'); the value is recorded all the same.
 
-An entry is made once for each pattern of a lookup table ('rLutSeen'), not
+An entry is made once for each pattern of a lookup table ('rLuts'), not
 once for each value of a signal. A composite value (a tuple, a 'Vec', a
 record) is new in nearly every cycle when one of its fields is, and the
 entries of its other fields are already made: once per value, the entries
 grew with the cycles of the run, not with the patterns, which a type bounds.
 Only the patterns are compared; a translation is made for a new one only. Two
-threads can make the entry of one pattern both: the sidecar keeps the first.
+threads can make the entry of one pattern both: the first one stays.
 -}
 lutEntries :: Recorder -> Sig -> Value -> SigState -> IO SigState
 lutEntries rec sig (mask, val) s = case sigLut sig of
   Just tr
     | not (isJust (ssBroken s)) -> do
-        seen <- readIORef (rLutSeen rec)
+        luts <- readIORef (rLuts rec)
+        -- Encoded here, where a translation that throws is caught: the maps
+        -- are strict in their values.
         made <- tryRender $ do
           let entries =
                 List.foldl' (\acc f -> f acc) Map.empty (addValueT tr (BL mask val (sigWidth sig)))
-              unmade name lut = maybe lut (Map.withoutKeys lut) (Map.lookup name seen)
-              new = Map.filter (not . Map.null) (Map.mapWithKey unmade entries)
-          if Map.null new
-            then pure Nothing
-            else do
-              let json = ByteStringLazy.toStrict (Json.encode new)
-              _ <- evaluate (ByteString.length json)
-              pure (Just (json, Map.map Map.keysSet new))
+              unmade ty lut = Map.map encoded (lut `Map.difference` Map.findWithDefault Map.empty ty luts)
+          evaluate (Map.filter (not . Map.null) (Map.mapWithKey unmade entries))
         case made of
-          Right Nothing -> pure s
-          Right (Just (json, patterns)) -> do
-            atomicModifyIORef' (rLutSeen rec) (\m -> (Map.unionWith Set.union m patterns, ()))
-            atomicModifyIORef' (rLuts rec) (\ls -> (json : ls, ()))
-            writeBlock rec 3 (Builder.byteString json)
-            pure s
+          Right new
+            | Map.null new -> pure s
+            | otherwise -> do
+                atomicModifyIORef' (rLuts rec) (\m -> (Map.unionWith Map.union m new, ()))
+                writeBlock rec 3 (Json.fromEncoding (Json.toEncoding new))
+                pure s
           Left err -> do
             writeBlock rec 5 (varint (sigId sig) <> string err)
             pure s{ssBroken = Just err}
   _ -> pure s
+
+{- | The lookup-table entries of a recording: for each table (the name of its
+type), the translation of each pattern.
+-}
+type Luts = Map.Map TypeName (Map.Map BitList Encoded)
+
+{- | A JSON value as its encoding. Written out as it is, so that a sidecar
+does not decode its lookup-table entries, and smaller than a 'Json.Value'.
+-}
+newtype Encoded = Encoded ShortByteString.ShortByteString
+
+encoded :: (Json.ToJSON a) => a -> Encoded
+encoded = Encoded . ShortByteString.toShort . ByteStringLazy.toStrict . Json.encode
+
+instance Json.ToJSON Encoded where
+  toJSON (Encoded b) = fromMaybe Json.Null (Json.decodeStrict (ShortByteString.fromShort b))
+  toEncoding (Encoded b) = Encoding.unsafeToEncoding (Builder.shortByteString b)
+
+instance Json.FromJSON Encoded where
+  parseJSON v = pure $! encoded v
 
 -- | Make the signal's buffer in memory a chunk.
 chunkInMemory :: SigState -> IO SigState
@@ -1080,8 +1097,8 @@ data Recording = Recording
   -- ^ Cycles before the one in progress at this time (ps) were not recorded.
   , recordingEndPs :: Int
   -- ^ The time (ps) at which the simulation stopped: nothing was evaluated after it.
-  , recordingLuts :: [ByteString.ByteString]
-  -- ^ The lookup-table entries, as JSON, oldest first.
+  , recordingLuts :: Luts
+  -- ^ The lookup-table entries.
   }
 
 {- | Did the run record a cycle: one in progress at or after the time from
@@ -1125,7 +1142,7 @@ closeRecorder rec end = flip finally closeStore $ do
             min end (maximum (0 : [signalEnd s * signalPeriod s | s <- frozen]))
         | otherwise = end
   writeBlock rec 4 (varint end')
-  luts <- reverse <$> readIORef (rLuts rec)
+  luts <- readIORef (rLuts rec)
   pure (Recording (rSpill rec) frozen (rStart rec) end' luts)
  where
   closeStore = modifyMVar_ (rStore rec) $ \store -> case store of
@@ -1371,7 +1388,7 @@ readSpill path = bracket (openBinaryFile path ReadMode) hClose $ \h -> do
       | m /= magic -> pure (Left (path <> " is not a spill file"))
       | version /= spillVersion -> pure (Left (path <> " is a spill file of another version"))
       | Just ((start, first), _) <- runParser ((,) <$> (takeBytes 7 *> word64P) <*> word64P) rest ->
-          regions h size start first Map.empty Map.empty Map.empty [] Nothing
+          regions h size start first Map.empty Map.empty Map.empty Map.empty Nothing
     _ -> pure (Left (path <> " is not a spill file"))
  where
   -- The signals are kept evaluated as each region is read: a lazy update
@@ -1429,14 +1446,24 @@ readSpill path = bracket (openBinaryFile path ReadMode) hClose $ \h -> do
           | (i, s) <- Map.toList sigs
           ]
         reached = maximum (0 : [signalEnd s * signalPeriod s | s <- signals])
-    pure (Right (Recording (Just path) signals start (fromMaybe reached end) (reverse luts)))
+    pure (Right (Recording (Just path) signals start (fromMaybe reached end) luts))
+
+{- | Add the lookup-table entries of a spill file's block: the JSON that
+'lutEntries' wrote. A pattern is the key that clash-shockwaves writes for it
+('show'), which 'fromString' reads back.
+-}
+addLuts :: ByteString.ByteString -> Luts -> Luts
+addLuts payload luts = case Json.decodeStrict payload of
+  Just tables ->
+    Map.unionWith Map.union luts (Map.map (Map.mapKeys (fromString . Text.unpack)) tables)
+  Nothing -> luts
 
 -- | The blocks of a metadata region, read into what was read before.
 metadata ::
   Map.Map Int RecordedSignal ->
-  [ByteString.ByteString] ->
+  Luts ->
   Maybe Int ->
-  Parser (Map.Map Int RecordedSignal, [ByteString.ByteString], Maybe Int)
+  Parser (Map.Map Int RecordedSignal, Luts, Maybe Int)
 metadata !sigs luts end = Parser $ \b ->
   if ByteString.null b
     then Just ((sigs, luts, end), b)
@@ -1448,7 +1475,7 @@ metadata !sigs luts end = Parser $ \b ->
             payload <- takeBytes len
             case runParser (block tag) payload of
               Just (Declared i sig, _) -> metadata (Map.insert i sig sigs) luts end
-              Just (Lut, _) -> metadata sigs (ByteString.copy payload : luts) end
+              Just (Lut, _) -> let !luts' = addLuts payload luts in metadata sigs luts' end
               Just (Ended e, _) -> metadata sigs luts (Just e)
               Just (BrokeDown i err, _) ->
                 metadata (Map.adjust (\s -> s{signalDescription = Broken err}) i sigs) luts end

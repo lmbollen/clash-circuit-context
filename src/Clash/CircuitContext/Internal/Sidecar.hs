@@ -37,29 +37,33 @@ reader most wants named.
 
 The sidecar also says when its waveform shows the run of a failing test
 ('Failure'), which a later passing run deletes. It says so under a key of its
-own, @clash-circuit-context@, which a viewer ignores, so that telling the two
-apart reads this small JSON file, not the waveform.
+own, @clash-circuit-context@, which a viewer ignores. It is the first key,
+so that telling the two apart reads the start of the sidecar: not the
+waveform, and not the lookup tables, which can be tens of MB.
 -}
 module Clash.CircuitContext.Internal.Sidecar (
   Origin (..),
   sidecar,
-  failureWaveform,
+  isFailureSidecar,
 ) where
 
 import Control.Exception (IOException, try)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
+import System.IO (IOMode (ReadMode), withBinaryFile)
 
 import qualified Data.ByteString as ByteString
-import qualified Data.Text as Text
+import qualified Data.ByteString.Lazy as ByteStringLazy
 
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Json
+import qualified Data.Aeson.Encoding as Encoding
 import qualified Data.Aeson.KeyMap as KeyMap
 
 import Clash.CircuitContext.Internal.Message (say)
 import Clash.CircuitContext.Internal.Recorder (
   Description (..),
+  Luts,
   RecordedSignal (..),
  )
 
@@ -97,7 +101,7 @@ reported on stderr, naming it: the waveform still records its bits, and
 every other signal keeps its description.
 -}
 sidecar ::
-  Origin -> String -> [(String, RecordedSignal)] -> [ByteString.ByteString] -> IO Json.Value
+  Origin -> String -> [(String, RecordedSignal)] -> Luts -> IO Json.Encoding
 sidecar origin ext named luts = do
   mapM_
     ( \(path, err) ->
@@ -110,18 +114,15 @@ sidecar origin ext named luts = do
           )
     )
     [(path, err) | (path, s) <- named, Broken err <- [signalDescription s]]
-  pure
-    ( Json.object
-        ( [ "signals" .= Map.fromList [(path, tyName) | (path, tyName, _) <- described]
-          , "types"
-              .= List.foldl' KeyMap.union KeyMap.empty [object types | (_, _, types) <- described]
-          , -- Left-biased at both levels, as clash-shockwaves' own addValueT is
-            -- within a signal: the first translation of a pattern stands.
-            "luts" .= List.foldl' (KeyMap.unionWith inner) KeyMap.empty (map object luts)
-          ]
-            <> [ownKey .= Json.object ["origin" .= failureOrigin, "waveform" .= ext] | origin == Failure]
-        )
-    )
+  -- Encoded as a series: its keys are written in this order, and the
+  -- lookup-table entries as they are encoded ('Encoded').
+  pure $
+    Json.pairs $
+      (if origin == Failure then failure ext else mempty)
+        <> "luts" .= luts
+        <> "signals" .= Map.fromList [(path, tyName) | (path, tyName, _) <- described]
+        <> "types"
+          .= List.foldl' KeyMap.union KeyMap.empty [object types | (_, _, types) <- described]
  where
   described =
     [ (path, tyName, types)
@@ -131,29 +132,25 @@ sidecar origin ext named luts = do
   object bs = case Json.decodeStrict bs of
     Just (Json.Object o) -> o
     _ -> KeyMap.empty
-  inner (Json.Object a) (Json.Object b) = Json.Object (KeyMap.union a b)
-  inner a _ = a
 
--- | The key under which a sidecar says what this package adds.
-ownKey :: KeyMap.Key
-ownKey = "clash-circuit-context"
-
-failureOrigin :: String
-failureOrigin = "failure"
-
-{- | Does the sidecar at this path belong to the waveform of a failing run
-('Failure')? Then the extension of that waveform. 'Nothing' also when the
-file is not there, or is not a sidecar.
+{- | The first key of the sidecar of a failing run's waveform with this
+extension: the key under which a sidecar says what this package adds.
 -}
-failureWaveform :: FilePath -> IO (Maybe String)
-failureWaveform path = do
-  read' <- try (Json.decodeFileStrict' path)
-  pure $ case read' of
-    Right (Just (Json.Object o))
-      | Just (Json.Object own) <- KeyMap.lookup ownKey o
-      , Just (Json.String origin) <- KeyMap.lookup "origin" own
-      , origin == Text.pack failureOrigin
-      , Just (Json.String ext) <- KeyMap.lookup "waveform" own ->
-          Just (Text.unpack ext)
-    Right _ -> Nothing
-    Left (_ :: IOException) -> Nothing
+failure :: String -> Json.Series
+failure ext =
+  "clash-circuit-context"
+    .= Json.object ["origin" .= ("failure" :: String), "waveform" .= ext]
+
+{- | Is the sidecar at this path the one of a failing run's waveform
+('Failure') with this extension? 'False' also when the file is not there.
+Reads only the start of the file, which 'sidecar' wrote from 'failure'.
+-}
+isFailureSidecar :: FilePath -> String -> IO Bool
+isFailureSidecar path ext = do
+  read' <- try (withBinaryFile path ReadMode (`ByteString.hGet` ByteString.length start))
+  pure (either (\(_ :: IOException) -> False) (== start) read')
+ where
+  -- An object of the key alone, without its closing brace.
+  start =
+    ByteString.init
+      (ByteStringLazy.toStrict (Encoding.encodingToLazyByteString (Json.pairs (failure ext))))

@@ -61,7 +61,7 @@ import Control.Exception (
   evaluate,
   throwIO,
  )
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Data.Char (toLower)
 import Data.Maybe (listToMaybe)
 import System.Directory (
@@ -97,7 +97,7 @@ import Clash.CircuitContext.Internal.Recorder (
   ticks,
   timescale,
  )
-import Clash.CircuitContext.Internal.Sidecar (Origin (..), failureWaveform)
+import Clash.CircuitContext.Internal.Sidecar (Origin (..), isFailureSidecar)
 import Clash.CircuitContext.Internal.Vcd (Unshown (..), windowShown, writeFiles)
 
 -- | How a waveform is recorded and written.
@@ -272,10 +272,10 @@ a cycle when the design has more than one domain.
 -}
 data Window
   = Window
+      -- | The cycles, as the caller gave them.
       (Int, Int)
-      -- ^ The cycles, as the caller gave them.
+      -- | The domain's clock period, in ps.
       Int
-      -- ^ The domain's clock period, in ps.
 
 -- | A window of cycles of a domain.
 cycleWindow :: forall dom. (KnownDomain dom) => (Int, Int) -> Window
@@ -425,8 +425,8 @@ path passes. Only the sidecar is read, not the waveform.
 -}
 removeFailureWaveform :: FilePath -> IO ()
 removeFailureWaveform path = do
-  failed <- failureWaveform (path <.> "json")
-  case [fmt | fmt <- [VCD, FST], Just (extension fmt) == failed] of
+  failed <- filterM (isFailureSidecar (path <.> "json") . extension) [VCD, FST]
+  case failed of
     [] -> pure ()
     fmt : _ -> mapM_ removePathForcibly [waveformPath fmt path, path <.> "json"]
 

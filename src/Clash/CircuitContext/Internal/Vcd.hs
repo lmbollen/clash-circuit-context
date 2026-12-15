@@ -69,7 +69,6 @@ import System.IO (
 
 import qualified Data.Aeson as Json
 import qualified Data.ByteString.Builder as Builder
-import qualified Data.ByteString.Lazy as ByteStringLazy
 
 import Clash.CircuitContext.Internal.Bits (bits)
 import Clash.CircuitContext.Internal.Sidecar (Origin (..), sidecar)
@@ -134,7 +133,7 @@ placeWithSidecar origin ext rec wTmp path = do
     openBinaryTempFileWithDefaultPermissions dir (takeFileName sidecarPath <.> "tmp")
   let earlier = jTmp <.> "earlier"
   flip onException (hClose jH >> removePathForcibly jTmp) $ do
-    ByteStringLazy.hPut jH (Json.encode meta)
+    Builder.hPutBuilder jH (Json.fromEncoding meta)
     hClose jH
     -- A copy of the earlier sidecar, to put back if the waveform does not
     -- land. Copied, not moved: the earlier waveform keeps its sidecar
