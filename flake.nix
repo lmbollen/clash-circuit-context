@@ -63,7 +63,22 @@
             pkgs = generic-pkgs.extend clash-compiler.overlays.${compiler-version};
             clash-pkgs = pkgs."clashPackages-${compiler-version}";
 
-            hs-pkgs = clash-pkgs.extend overlay;
+            # Build the dependencies without their tests and documentation. No
+            # public cache has them for the default GHC, so a first build makes
+            # all of them, and these took about half of its time. The documentation
+            # was also where builds hung. Only for this flake's own packages
+            # and shells: `overlays` leaves the package set of its user alone.
+            lean-dependencies = final: prev: {
+              mkDerivation = args: prev.mkDerivation (args // {
+                doCheck = false;
+                doHaddock = false;
+              });
+
+              clash-circuit-context = with generic-pkgs.haskell.lib.compose;
+                doCheck (doHaddock prev.clash-circuit-context);
+            };
+
+            hs-pkgs = (clash-pkgs.extend overlay).extend lean-dependencies;
           in
             hs-pkgs
           ) all-overlays;
@@ -78,10 +93,14 @@
             generic-pkgs.bashInteractive
           ];
 
+          # The tools come from the default package set of nixpkgs, which
+          # cache.nixos.org has. From hs-pkgs, they and what they depend on
+          # (ghc-lib-parser, for one) would be built here.
           nativeBuildInputs = [
-            hs-pkgs.cabal-install
-            hs-pkgs.cabal-plan
-            hs-pkgs.fourmolu
+            generic-pkgs.cabal-install
+            generic-pkgs.haskellPackages.cabal-plan
+            (generic-pkgs.haskell.lib.justStaticExecutables
+              generic-pkgs.haskellPackages.fourmolu)
             qlog-pkg
           ];
         };
