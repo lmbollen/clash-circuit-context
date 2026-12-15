@@ -335,8 +335,6 @@ symptom is a missing scope: `OPAQUE` without a type signature, a signature
 carrying both `HasProbe` and `HasCircuitContext`, and a class or instance
 method body (which the pass never reaches). The oracle half reports as
 `x-circuit-context-untraced`, with the constraint that GHC could not solve.
-(It had a second category, `x-circuit-context-undecided`, while it decided
-without asking GHC and could be wrong. The notes below still name it.)
 
 On by default and tuned with GHC's own machinery
 (`-Wno-x-circuit-context-undescribed`, `-Werror=x-circuit-context-untraced`),
@@ -720,20 +718,19 @@ The audit's coverage gap 1 (`wbStorage` invisible; protocol wiring binds no
 ### F12 — downstream audit of the warning categories (2026-09-02) ✅ FIXED
 
 A consumer moved its pin to the categories commit and triaged all 41 resulting
-warnings. 35 were accurate; the audit is the best evidence the split earns its
-keep, and it found two real upstream defects.
+warnings. 35 were accurate, and the audit found two real upstream defects.
 
 * **The oracle reported satisfiable constraints as proved-absent.** Three
-  warnings named `KnownNat (BitSize <composite>)` in the *untraced* (proved)
-  category. That constraint is a type-family application; the oracle walks the
+  warnings named `KnownNat (BitSize <composite>)` as proved
+  absent. That constraint is a type-family application; the oracle walks the
   instance environment and never runs the typelits solver plugins the design
   compiles with, so it could neither discharge nor rule it out — and filed the
   decline as a fact. Reproduced here as a 3-tuple payload whose member has a
   family-defined `BitSize` (Clash's tuple `BitPack` instances carry
   `KnownNat (BitSize a)`), then FIXED at the root: the oracle reduces families
   now, so the wire traces rather than being relabelled.
-* **Ground `Assert` constraints were undecidable.** `1 <= 4096` and `1 <= 16`
-  were reported *undecided* — "monomorphic is safe" was not a usable
+* **Ground `Assert` constraints were not solved.** `1 <= 4096` and `1 <= 16`
+  were declined — "monomorphic is safe" was not a usable
   heuristic. The same normalisation decides them.
 * **No way to declare that a function intentionally has no scope.** Three
   harness boundaries carried `HasCircuitContext` without `OPAQUE` on purpose,
@@ -741,8 +738,8 @@ keep, and it found two real upstream defects.
   mistake it exists to catch. `{-# ANN f NoCircuitScope #-}` marks the
   binder instead; the category stays promotable everywhere else.
 
-The remaining `undecided` reports were `1 <= n` on genuinely polymorphic `n`,
-which stays honest: no normalisation decides a skolem.
+The other reports of this kind were `1 <= n` on genuinely polymorphic `n`,
+which nothing proves unless the signature gives it.
 
 **Their reproducers are now regression tests** — `tests/Test/Downstream.hs`,
 inverted from "reproduce the bug" to "assert the fix", and run by
