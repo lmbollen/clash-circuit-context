@@ -62,37 +62,9 @@ The arguments of the step function (`phase`, `go`) are not probed. `phase'`
 is the new state, so it shows each state one cycle before the machine holds
 it.
 
-## Why a probe is `z` in the first and the last cycle
-
-A probe records a value when the simulation computes it. The simulation
-computes a value of the step function only when something uses it, and in
-two cycles nothing uses the new state:
-
-- In cycle 0, the reset is active, so the register of the machine takes its
-  reset value, not the new state.
-- In the last cycle, there is no later cycle to take the new state.
-
-These values are never computed, so the probes that depend only on them are
-`z` in those cycles. A probe of a value that the output also uses, for
-example a value that both the new state and the output read, has a value in
-these cycles.
-
-The same is true in each cycle, not only in the first and the last: a probe
-is `z` in each cycle in which the simulation does not need its value. For
-example, a value that only the untaken branch of an `if` reads is not
-computed in that cycle.
-
-The recording itself also needs values. To record a value, the recorder
-packs all of its bits, so it computes all parts of the value. A probe of a
-composite value, for example a state record or a `Vec`, therefore computes
-the fields of that value. A probe of such a field then has a value in
-cycles in which the design alone does not compute it. So the `z` cycles of
-a probe can change when you probe another value, or stop to probe it.
-
-A value can also be computed later than the cycle it belongs to: a value
-that the machine keeps in its state and puts out a few cycles later is
-computed when the output needs it. The probe records such a value at its
-own cycle, so the waveform shows it where it belongs.
+A probe shows `z` in a cycle in which the simulation does not compute its
+value: for example, the new state in the first and the last cycle. For
+the reason, see [About probes and laziness](../explanation/probes.md).
 
 ## A Moore machine
 
@@ -155,7 +127,8 @@ decode
 - The named values of the function (`large`, `small`) are probes, in the
   scope of the component that calls `probeFmap`.
 - A probe is `z` in each cycle in which nothing uses its value. Here `&&`
-  does not read `small` when `large` is `False`.
+  does not read `small` when `large` is `False` (see [About probes and
+  laziness](../explanation/probes.md)).
 - For a function of more than one signal, bundle the signals:
   `probeFmap clk (\(x, y) -> f x y) (bundle (a, b))`, with `HasProbe` in
   the signature of `f`.

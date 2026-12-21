@@ -53,9 +53,9 @@ recordBoth = do
 
 - `createDomain` is Template Haskell: the module needs the extension
   `TemplateHaskell`.
-- `recordBoth` calls `ticks` two times, so the waveform has two instances
+- `recordBoth` calls `ticks` twice, so the waveform has two instances
   of `ticks`. If one design has outputs in the two domains, call the design
-  one time, and take the two outputs from that call, for example
+  once, and take the two outputs from that call, for example
   `let (fast, slow) = design clkFast clkSlow`. Two calls of the design are
   two instances, and each instance simulates the whole design.
 - `withRecording` gives the design its context, as `writeWaveform` does. It
@@ -156,7 +156,7 @@ recordLong = do
   cost of recording](../explanation/cost.md#where-a-recording-keeps-its-history)).
 - For one domain, evaluate the samples one at a time, for example with
   `mapM_ (evaluate . rnfX) (sampleN n design)` as the action of
-  `withRecording`.
+  `withRecording` (see [How to record a long run](long-run.md)).
 
 ## Keep the waveform of a stopped run
 

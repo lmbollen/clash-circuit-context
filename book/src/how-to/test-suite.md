@@ -1,30 +1,27 @@
 # How to keep waveforms from a test suite
 
-This guide shows how to write the waveform of a simulation, and how to write
-it only when a test fails. The functions are in
+This guide shows how to write the waveform of a test, and how to write it
+only when the test fails. The functions are in
 `Clash.CircuitContext.Waveform`.
 
-Each function takes the options of the waveform, the path of the waveform,
-and then what `Clash.Signal.Trace.dumpVCD` takes: a window `(start, stop)` of
-cycles, and the `Signal` to observe. The simulation runs `stop` cycles. The waveform
-shows the cycles from `start` to `stop - 1`. Use `(0, n)` to see all `n`
-cycles. For the path, see [Choose the path of the
-waveform](#choose-the-path-of-the-waveform). For the options, see [Choose
-the file and where the values wait](#choose-the-file-and-where-the-values-wait);
-`defaultOptions` writes an FST file.
+A test with a waveform looks like this, in a
+[tasty](https://hackage.haskell.org/package/tasty) suite with HUnit:
 
-The signal must be one `Signal`:
+```haskell
+case_accumulate :: Assertion
+case_accumulate =
+  withWaveform defaultOptions "waveforms/accumulate" (0, 4) (accumulate (pure 1)) $ \out ->
+    out @?= [0, 0, 1, 2]
+```
 
-- If the design has more outputs in one domain, combine them with `bundle`.
-- If the design is a `clash-protocols` circuit, make a signal of it with
-  `toSignals`.
-- If the outputs are in more than one domain, see [How to record a design
-  with more than one domain](multi-domain.md).
+`withWaveform` simulates 4 cycles of the design and gives the samples to
+the check. When the check passes, nothing is written. When it fails, the
+test also leaves `waveforms/accumulate.fst`.
 
 ## Set up the test suite
 
-For example, with tasty and HUnit, where the library `counters` holds the
-instrumented design:
+Add a test suite that depends on the library with the instrumented design,
+here `counters`:
 
 ```cabal
 test-suite tests
@@ -45,66 +42,18 @@ The test suite needs the plugin only if it defines functions with
 `HasCircuitContext` itself. Give it the `default-extensions` and type-checker
 plugins that your test code uses.
 
-Give the design to a function of this guide directly, as its argument. If
-you bind it with `let` first, give the binding a signature with
-`CircuitContextOnly`, the context that these functions supply.
-`Clash.CircuitContext.Waveform` exports it:
+Each function of this guide takes one `Signal`:
 
-```haskell
-let design :: (CircuitContextOnly) => Signal System (Unsigned 8)
-    design = top (pure True)
-```
-
-Without a signature, GHC stops with an error that names
-`CircuitContextOnly`, for example:
-
-```text
-error: [GHC-91416]
-    • Unbound implicit parameter CircuitContextOnly
-        arising from a use of ‘top’
-```
-
-## Choose the path of the waveform
-
-The second argument of each function is the path of the waveform, without
-an extension. The function adds the extension of the format, and writes the
-sidecar with the extension `.json` beside the waveform. For example,
-`"waveforms/accumulate"` gives `waveforms/accumulate.fst` and
-`waveforms/accumulate.json`.
-
-- A relative path is relative to the working directory of the process.
-  `cabal test` runs the test suite in the directory of the package.
-  `cabal run`, and the executable of the test suite, run in the directory
-  from which you start them.
-- When `withWaveform` writes the waveform of a failed check, a message on
-  stderr gives its absolute path. The report of a failed Hedgehog property
-  gives the absolute path of the waveform of its counterexample.
-  `writeWaveform`, and `simulateWaveform` for the passing case of `AtSize`,
-  write their files without a message. Find these files at the path that
-  you gave.
-- An absolute path, for example `"/home/you/project/out/accumulate"`, is
-  the same from each working directory.
-- If a directory of the path does not exist, the function makes it, before
-  the simulation runs. If it cannot, the function throws an error at that
-  time, also in a test that passes. The error names the
-  part of the path that is in the way: `<dir> is a file, not a directory`
-  or `<dir> is not writable`.
-- Give each call its own path, also two calls in one test. Two calls with
-  the same path write the same files: the waveform of one call can replace
-  the waveform of the other, and a passing test can delete the waveform of
-  a failed test. With `spill = OnDisk`, two tests that record at the same
-  time use the same spill file: the second recording stops with an error,
-  and that test gets no waveform. In all other cases, nothing checks
-  this.
-- Give the path without an extension. A path that ends in `.fst`, `.vcd`,
-  `.json` or `.spill`, an empty path, and a path that ends in `/` are
-  refused with an error.
+- If the design has more outputs in one domain, combine them with `bundle`.
+- If the design is a `clash-protocols` circuit, make a signal of it with
+  `toSignals`.
+- If the outputs are in more than one domain, see [How to record a design
+  with more than one domain](multi-domain.md).
 
 ## Always write the waveform
 
-Use `writeWaveform defaultOptions "<path>"`. It simulates the design, writes
-`<path>.fst` and `<path>.json`, and returns the samples. For the types of
-the functions, see [Modules](../reference/modules.md#in-a-simulation). In a [tasty](https://hackage.haskell.org/package/tasty) suite with HUnit:
+Use `writeWaveform`. It simulates the design, writes the waveform, and
+returns the samples:
 
 ```haskell
 case_accumulate :: Assertion
@@ -113,33 +62,36 @@ case_accumulate = do
   out @?= [0, 0, 1, 2]
 ```
 
-If the simulation throws an exception, the waveform up to that cycle is
-written, and the exception comes out as usual. The waveform ends with the
-cycle that threw. In that cycle, the value that threw is `x`.
+The arguments are the same for each function of this guide:
+
+1. The options: see [Choose the file and where the values
+   wait](#choose-the-file-and-where-the-values-wait). `defaultOptions`
+   writes an FST file.
+2. The path of the waveform, without an extension: see [Choose the path of
+   the waveform](#choose-the-path-of-the-waveform).
+3. The window `(start, stop)`: the simulation runs `stop` cycles, and the
+   waveform shows the cycles from `start` to `stop - 1`. Use `(0, n)` to see
+   all `n` cycles.
+4. The design.
+
+If the simulation throws an exception, `writeWaveform` writes the waveform
+up to the cycle that threw, and the exception comes out as usual. In that
+cycle, the value that threw is `x`.
 
 If the waveform cannot be written, for example because the disk is full,
-`writeWaveform` throws an error, so the test fails. The error names the
-waveform and gives the reason. With `spill = OnDisk`, it also names the
-spill file, which stays (see [How to keep the waveform of a stopped
-run](recover.md)).
+`writeWaveform` throws an error, so the test fails.
 
 ## Write the waveform only when the test fails
 
-Recording has a cost in time and memory (see [About the cost of
-recording](../explanation/cost.md)). In most runs, the waveform of a passing
-test is not useful. Use `withWaveform`, and give it the check of the test.
-It runs the simulation without recording. If the check throws an exception,
-it runs the simulation again with recording, and writes that waveform.
+Recording costs time and memory (see [About the cost of
+recording](../explanation/cost.md)), and the waveform of a passing test is
+rarely useful. So for most tests, use `withWaveform`, and give it the check
+of the test. It runs the simulation without recording. Only if the check
+throws an exception does it run the simulation again, with recording, and
+write that waveform.
 
-A failed HUnit assertion, such as `@?=`, is an exception, so a check can be
-an ordinary assertion:
-
-```haskell
-case_accumulate :: Assertion
-case_accumulate =
-  withWaveform defaultOptions "waveforms/accumulate" (0, 4) (accumulate (pure 1)) $ \out ->
-    out @?= [0, 0, 1, 2]
-```
+A failed HUnit assertion, such as `@?=`, is an exception, so the check can
+be an ordinary assertion, as in the example at the top of this page.
 
 The examples below use a check that calls `error`, so that the book can
 show what happens:
@@ -151,8 +103,7 @@ module Suite where
 import Clash.Explicit.Prelude
 import Clash.CircuitContext
 import Clash.CircuitContext.Waveform
-import Clash.CircuitContext.Recording (discardRecording, recordingEnd, writeFST)
-import Control.Exception (ErrorCall, evaluate, throwIO, try)
+import Control.Exception (ErrorCall, try)
 import Control.Monad (unless)
 import System.Directory (doesFileExist, removePathForcibly)
 import qualified Prelude as P
@@ -199,9 +150,8 @@ True
 ```
 
 When the test passes again, `withWaveform` deletes the waveform of the
-failed run. The sidecar of that waveform marks it as the waveform of a
-failed run. `withWaveform` does not delete a waveform without this mark,
-for example one that `writeWaveform` wrote:
+failed run. It deletes only a waveform that its sidecar marks as the
+waveform of a failed run, so a waveform that `writeWaveform` wrote stays:
 
 ```haskell,clash group=suite
 >>> testWith [0, 0, 1, 2]
@@ -210,61 +160,27 @@ Right ()
 False
 ```
 
-Keep these rules in mind:
+Before you use `withWaveform`, read [Things to know about
+`withWaveform`](#things-to-know-about-withwaveform).
 
-- The check runs twice when it fails: once without recording, and once with.
-  Give `withWaveform` a check that only tests values. Do not give it work
-  that must happen once, for example a write to a file.
-- The second run must fail in the same way. If it passes, no waveform is
-  written, and a message on stderr says so. A design that resolves undefined
-  values at random can do this. For such a design, use `writeWaveform`, and
-  check the samples that it returns.
-- The check gets the samples lazily. The waveform has the cycles that the
-  check evaluated, and it ends at the last of these cycles. A check that
-  stops at the first wrong value gives a waveform that ends at that value.
-  `@?=` and `==` on two lists are such checks: they stop at the first
-  element that is different. The message of the failure can show more
-  samples, because the message comes from the first run, which does not
-  record. To record all cycles of the window, evaluate all samples before
-  the comparison, for example ``out `deepseqX` (out @?= expected)``.
-- The path of the waveform is on stderr, not in the message of the failed
-  test. A test runner that redraws its progress line, such as tasty in a
-  terminal, can print that line in the middle of its own output. Look for
-  `clash-circuit-context: wrote`, or open `<path>.fst`.
+## Choose the path of the waveform
 
-## Show only some cycles
+Give the path without an extension. The function adds the extension of the
+format, and writes the sidecar with the extension `.json` beside the
+waveform: `"waveforms/accumulate"` gives `waveforms/accumulate.fst` and
+`waveforms/accumulate.json`. If a directory of the path does not exist, the
+function makes it.
 
-Give a window that starts later than cycle 0. The cycles before `start` are
-simulated, but they are not recorded:
+- A relative path is relative to the working directory of the process.
+  `cabal test` runs the test suite in the directory of the package.
+  `cabal run`, and the executable of the test suite, run in the directory
+  from which you start them.
+- Give each call its own path, also two calls in one test. Two calls with
+  the same path write the same files, so the waveform of one call replaces
+  the other, and a passing test can delete the waveform of a failed test.
 
-```haskell
-case_late :: Assertion
-case_late = do
-  out <- writeWaveform defaultOptions "waveforms/late" (100_000, 100_100) (accumulate (pure 1))
-  P.length out @?= 100_100
-```
-
-The function returns all `stop` samples. Only the waveform starts at
-`start`.
-
-The window cannot start before cycle 0, because a waveform has no negative
-time.
-
-## Let the test decide how long to simulate
-
-Some tests read output until a value appears, for example the text that a
-CPU writes to a UART. With `withWaveform`, give `maxBound` as `stop`. The
-check then decides how many cycles to evaluate, and the waveform ends at the
-last cycle that it evaluated. Do not give `maxBound` to `writeWaveform` or
-`simulateWaveform`: they evaluate each sample up to `stop`, so they do not
-end.
-
-```haskell
-case_firmware :: Assertion
-case_firmware =
-  withWaveform defaultOptions "waveforms/firmware" (0, maxBound) (uartBytes design) $ \bytes ->
-    takeWhile (/= '\n') (decode bytes) @?= "RESULT: OK"
-```
+For all the rules, for example which paths are refused and which messages
+give the path, see [Place and names](../reference/waveform-files.md#place-and-names).
 
 ## Choose the file and where the values wait
 
@@ -280,59 +196,104 @@ vcdOnDisk = defaultOptions{format = VCD, spill = OnDisk}
 |---|---|---|
 | `format` | `FST` (default) | writes `<path>.fst`: compressed, often tens of times smaller than a VCD file |
 | | `VCD` | writes `<path>.vcd`: text |
-| `spill` | `InMemory` (default) | keeps the recorded values in memory until the waveform is written. Nothing is written to the disk but the waveform. A run that is stopped leaves nothing |
-| | `OnDisk` | writes the recorded values to `<path>.spill`, beside the waveform, while the simulation runs. The recorded values do not stay in memory, but the samples that a function returns do: see [Record a long run](#record-a-long-run). A recording that is stopped after it recorded a cycle leaves the spill file, and you can write its waveform (see [How to keep the waveform of a stopped run](recover.md)). `withWaveform` records only when it runs a failed check again |
+| `spill` | `InMemory` (default) | keeps the recorded values in memory until the waveform is written. A run that is stopped leaves nothing |
+| | `OnDisk` | writes the recorded values to `<path>.spill` while the simulation runs, so they do not stay in memory. A run that is stopped leaves the spill file, and you can write its waveform (see [How to keep the waveform of a stopped run](recover.md)) |
 
 Surfer and GTKWave open both formats. Use one value for the whole suite: for
 example, define it once and give it to each function.
 
-A spill file uses the disk only when its path is on a disk. A file system
-in RAM (tmpfs) keeps its files in RAM: for example `/tmp` on many systems,
-and the working directory of some CI containers. A spill file there uses
-as much RAM as it has bytes, so `spill = OnDisk` does not save memory. The
-spill file is always beside the waveform, so give such a test a path on a
-disk.
+`spill = OnDisk` saves memory only when the spill file is on a disk. A file
+system in RAM (tmpfs), such as `/tmp` on many systems and the working
+directory of some CI containers, keeps the spill file in RAM. The spill file
+is always beside the waveform, so give such a test a path on a disk.
 
-## Record a long run
+The samples that `writeWaveform` returns stay in memory with either option.
+For a run that is too long for that, see [How to record a long
+run](long-run.md).
 
-`writeWaveform` returns all `stop` samples, and keeps them in memory until
-it returns. So its memory grows with `stop`, also with `spill = OnDisk`.
-`simulateWaveform` does the same. `withWaveform` gives the samples to the
-check, and the check decides which samples stay in memory.
+## Show only some cycles
 
-For a long run whose samples you do not need, record with `withRecording`,
-evaluate the samples one at a time, and keep none of them:
+Give a window that starts later than cycle 0. The cycles before `start` are
+simulated, but not recorded:
 
-```haskell,clash group=suite
--- | Record n cycles into a spill file, and keep no sample.
-recordLong :: Int -> IO ()
-recordLong n = do
-  (result, rec) <- withRecording (Just "waveforms/long.spill") $
-    mapM_ (evaluate . rnfX) (sampleN n (accumulate (pure 1)))
-  written <- writeFST (0, recordingEnd rec) rec "waveforms/long.fst"
-  discardRecording rec
-  either throwIO pure result
-  either fail pure written
-
->>> recordLong 1000
+```haskell
+case_late :: Assertion
+case_late = do
+  out <- writeWaveform defaultOptions "waveforms/late" (100_000, 100_100) (accumulate (pure 1))
+  P.length out @?= 100_100
 ```
 
-With a spill file, the memory of this run does not grow with `n`.
-`withRecording` takes the path of the spill file with its extension, and
-`writeFST` takes the path of the waveform with its extension. Its window is
-in units of the timescale: for one domain, one unit is one cycle. For more
-than one domain, see [How to record a design with more than one
-domain](multi-domain.md#record-a-long-run).
+The function still returns all `stop` samples. Only the waveform starts at
+`start`. The window cannot start before cycle 0.
+
+## Let the test decide how long to simulate
+
+Some tests read output until a value appears, for example the text that a
+CPU writes to a UART. With `withWaveform`, give `maxBound` as `stop`. The
+check then decides how many cycles to evaluate, and the waveform ends at the
+last cycle that it evaluated:
+
+```haskell
+case_firmware :: Assertion
+case_firmware =
+  withWaveform defaultOptions "waveforms/firmware" (0, maxBound) (uartBytes design) $ \bytes ->
+    takeWhile (/= '\n') (decode bytes) @?= "RESULT: OK"
+```
+
+Do not give `maxBound` to `writeWaveform` or `simulateWaveform`: they
+evaluate each sample up to `stop`, so they do not end.
 
 ## Write no waveforms at all
 
 Use `withWaveform` for each test: it writes a waveform only when a test
-fails. To simulate an instrumented design without recording, call it under
-`withoutCircuitContext` and sample it as usual (see [How to leave a binding
-or a function out](opt-out.md#one-call-and-everything-under-it)).
+fails. To simulate an instrumented design without recording at all, call it
+under `withoutCircuitContext` and sample it as usual (see [How to leave a
+binding or a function out](opt-out.md#one-call-and-everything-under-it)).
 
-To build a project without the plugin is not a solution: an instrumented
+Do not build the project without the plugin for this: an instrumented
 design does not compile without it.
+
+## Things to know about `withWaveform`
+
+- **The check runs twice when it fails**: once without recording, and once
+  with. Give `withWaveform` a check that only tests values. Do not give it
+  work that must happen once, for example a write to a file.
+- **The second run must fail in the same way.** If it passes, no waveform is
+  written, and a message on stderr says so. A design that resolves undefined
+  values at random can do this. For such a design, use `writeWaveform`, and
+  check the samples that it returns.
+- **The waveform ends where the check stopped looking.** The check gets the
+  samples lazily, and the waveform has only the cycles that the check
+  evaluated. `@?=` and `==` on two lists stop at the first element that is
+  different, so the waveform ends at that element, although the message of
+  the failure can show more samples. To record all cycles of the window,
+  evaluate all samples before the comparison, for example
+  ``out `deepseqX` (out @?= expected)``.
+- **The path of the waveform is on stderr**, not in the message of the
+  failed test. A test runner that redraws its progress line, such as tasty
+  in a terminal, can print that line in the middle of its own output. Look
+  for `clash-circuit-context: wrote`, or open `<path>.fst`.
+
+## If the design is bound with `let`
+
+Give the design to the function directly, as its argument. If you bind it
+with `let` first, give the binding a signature with `CircuitContextOnly`,
+the context that these functions supply. `Clash.CircuitContext.Waveform`
+exports it:
+
+```haskell
+let design :: (CircuitContextOnly) => Signal System (Unsigned 8)
+    design = top (pure True)
+```
+
+Without the signature, GHC stops with an error that names
+`CircuitContextOnly`:
+
+```text
+error: [GHC-91416]
+    • Unbound implicit parameter CircuitContextOnly
+        arising from a use of ‘top’
+```
 
 For property tests, see [How to keep the waveform of a failing
 property](hedgehog.md). For the names and the life of the files, see
