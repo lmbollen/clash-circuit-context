@@ -70,6 +70,26 @@ a signal as its type: `Busy 2`, not `0b0110`.
 
    The keys are the full paths of the signals in the waveform.
 
+   In Surfer with the plugin of step 3, the signals of `sequencer` then show
+   their constructors:
+
+   ```haskell,clash group=typed hidden
+   typedPicture :: IO ()
+   typedPicture =
+     () <$ writeWaveform defaultOptions{format = VCD} "waveform" (0, 8) (sequencer (pure True))
+   ```
+
+   <surfer>
+       group = typed
+       cycle_start = 0
+       cycle_end = 8
+       width = 800
+       height = 110
+       generator_main = typedPicture
+       override_default_style = true
+       surfer_batch = scope_add_as_group_recursive sequencer, variable_force_name_type Local, set_time_unit none, variable_list_width 200, set_visible_variable_values false, zoom_to 0 8
+   </surfer>
+
 3. Open the waveform file in [Surfer](https://surfer-project.org/) with the
    Surfer plugin of clash-shockwaves. The plugin reads the sidecar beside the
    waveform file. See the clash-shockwaves README for how to install the
