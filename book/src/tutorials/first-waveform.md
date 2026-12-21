@@ -1,22 +1,18 @@
 # Your first waveform
 
-In this tutorial, we make a small design with two counters, simulate it, and
-write its waveform to a VCD file. At the end, the VCD has one scope for each
-counter, and each scope holds the signals of that counter.
+In this tutorial, we build a small design with two counters, simulate it,
+and write its waveform. By the end, you will have a waveform in which each
+counter has a scope of its own, holding its own signals, and you will not
+have written a single trace call.
 
-You need GHC and Cabal, in a version from
+You need GHC and Cabal, in one of the versions listed in
 [Requirements](../reference/requirements.md).
 
 ## Make the project
 
-Make a directory `counters`, with these two files.
-
-`cabal.project`: the package is not on Hackage, so take it from Git. For
-`<commit>`, use the full hash, of 40 characters, of a commit of its main
-branch (Cabal does not accept a short hash). The second package is the
-clash-prelude that the package is tested with. Copy its `tag` and the
-`index-state` from the [`cabal.project` of the
-package](https://github.com/lmbollen/clash-circuit-context/blob/main/cabal.project):
+Make a directory `counters` with two files in it. The first is
+`cabal.project`. The package is not on Hackage yet, so it comes from Git,
+together with the commit of clash-prelude that it is tested with:
 
 ```cabal
 packages: .
@@ -24,7 +20,7 @@ packages: .
 source-repository-package
   type: git
   location: https://github.com/lmbollen/clash-circuit-context.git
-  tag: <commit>
+  tag: ba54175d4a2923dc9292a15bb3c7cb4c5efa1c5e
 
 source-repository-package
   type: git
@@ -35,9 +31,9 @@ source-repository-package
 index-state: 2026-09-23T00:00:00Z
 ```
 
-`counters.cabal`: one library, with the plugin on for the whole package,
-and the language extensions, type-checker plugins and flags that Clash code
-uses:
+The second is `counters.cabal`. It describes one library, with the plugin
+switched on for the whole package, and the language extensions and
+type-checker plugins that Clash code usually needs:
 
 ```cabal
 cabal-version: 2.4
@@ -65,8 +61,6 @@ library
     -fplugin=GHC.TypeLits.Extra.Solver
     -fplugin=GHC.TypeLits.KnownNat.Solver
     -fplugin=Clash.CircuitContext.Plugin
-    -fexpose-all-unfoldings
-    -fno-worker-wrapper
   build-depends:
     base,
     clash-prelude,
@@ -76,13 +70,12 @@ library
     ghc-typelits-natnormalise,
 ```
 
-The three `GHC.TypeLits` plugins solve the type-level arithmetic of Clash
-types, for example `Index 4` in a data type, or `Unsigned (n + 1)`. The last
-two flags are the ones that Clash needs to make HDL from the package.
+The three `GHC.TypeLits` plugins handle the type-level arithmetic of Clash
+types, such as `Unsigned (n + 1)`. The fourth is the plugin of this package.
 
 ## Write the design
 
-Make the file `src/Counters.hs`, with this content:
+Create `src/Counters.hs` with this content:
 
 ```haskell,clash group=tutorial
 module Counters where
@@ -109,13 +102,15 @@ top enable = out
 {-# OPAQUE top #-}
 ```
 
-Notice the two annotations on each function: the `HasCircuitContext`
-constraint, and the `OPAQUE` pragma. They tell the plugin to make the
-function a component. Nothing else in the code is about waveforms.
+Look at the two annotations on each function: the `HasCircuitContext`
+constraint and the `OPAQUE` pragma. Together they tell the plugin that the
+function is a component. Nothing else in this code is about waveforms.
 
 ## Simulate the design and write the waveform
 
-Add these two functions to the same file:
+Add two more functions to the same file. The first runs the simulation; the
+second is a small helper that prints the part of a VCD file that lists its
+scopes and signals, so that we can look inside the file from the REPL:
 
 ```haskell,clash group=tutorial
 -- | Simulate 'top' for eight cycles, and write waveforms/counters.vcd.
@@ -135,24 +130,19 @@ declarations path = do
   mapM_ putStrLn (P.takeWhile (not . ("$enddefinitions" `isPrefixOf`)) fromScopes)
 ```
 
-`writeWaveform defaultOptions{format = VCD} "waveforms/counters" (0, 8)`
-simulates 8 cycles of the design, writes the waveform of the cycles 0 to 7,
-and returns the 8 output values.
+`writeWaveform` simulates the design for 8 cycles, writes the waveform of
+cycles 0 to 7, and returns the 8 output values. Its arguments are:
 
-The first argument has the options of the waveform. `defaultOptions` writes
-an FST file, which is compressed and smaller. This tutorial writes a VCD
-file, because a VCD file is text, and we read it below.
+- the options: `defaultOptions` would write a compressed FST file, but here
+  we ask for VCD, because VCD is text and we want to read it below;
+- the path of the waveform, without an extension: `writeWaveform` adds
+  `.vcd`, and creates the directory `waveforms` if it does not exist yet;
+- the window of cycles to keep, `(0, 8)`;
+- the design.
 
-The second argument is the path of the waveform, without an extension.
-`writeWaveform` adds the extension: here, `.vcd`. A relative path is
-relative to the working directory. If the directory `waveforms` does not
-exist, `writeWaveform` makes it.
-
-`top` needs `HasCircuitContext`, but `runCounters` does not have that
-constraint. `writeWaveform` supplies the context: its design argument has
-the type `(CircuitContextOnly) => Signal dom a`, the context without the
-call sites that `HasCircuitContext` also asks for. This is where the
-hierarchy starts.
+Note that `runCounters` has no `HasCircuitContext` constraint, even though
+`top` needs one. `writeWaveform` supplies it: this is where the hierarchy
+starts.
 
 Now start a session with `cabal repl`, and run the simulation:
 
@@ -161,17 +151,13 @@ Now start a session with `cabal repl`, and run the simulation:
 [0,0,1,2,3,4,5,6]
 ```
 
-The output of `top` is the sum of the two counters. The output is 0 in the
-first two cycles. The reset is active in cycle 0, and the domain `System`
-has an asynchronous reset: in cycle 0, each register shows its reset value
-at once. In cycle 1, each register shows what it took in cycle 0, which is
-the reset value again. From cycle 2, one of the counters counts in each
-cycle, so the sum goes up by one in each cycle.
+The output is the sum of the two counters. It stays 0 for two cycles while
+the registers come out of reset, and from then on exactly one of the
+counters counts in every cycle, so the sum goes up by one each cycle.
 
-The simulation also wrote the file `waveforms/counters.vcd`, and a file
-`waveforms/counters.json` beside it. The directory `waveforms` is in the
-working directory of the session, because the path is relative. Look at
-what the VCD declares:
+The simulation also wrote `waveforms/counters.vcd`, with
+`waveforms/counters.json` beside it, in the directory where you started
+`cabal repl`. Let's see what the VCD file contains:
 
 ```haskell,clash group=tutorial
 >>> declarations "waveforms/counters.vcd"
@@ -188,35 +174,40 @@ $scope module top $end
 $upscope $end
 ```
 
-Notice three things:
+There are three things to notice:
 
-- `top` and each `counter` are scopes. This is the hierarchy of the source.
-- Each named local binding (`out`, `count`, `next`) is a signal, with the
-  name of the binding. The signals of a scope come in the order of their
-  bindings in the source.
-- The two calls of `counter` are two scopes, `counter#0` and `counter#1`.
-  The numbers come from the order of the calls in the source (see [About
-  the design hierarchy](../explanation/hierarchy.md#how-instances-are-named)).
+- `top` and each `counter` are scopes, nested just like the functions in the
+  source.
+- Each named local binding (`out`, `count`, `next`) is a signal with the
+  name of that binding.
+- The two calls of `counter` became two scopes, `counter#0` and
+  `counter#1`, numbered in the order of the calls in the source. (Why `#`?
+  See [About the design
+  hierarchy](../explanation/hierarchy.md#how-instances-are-named).)
 
 ## Look at the waveform
 
-Open `waveforms/counters.vcd` in a waveform viewer, for example
-[Surfer](https://surfer-project.org/) or GTKWave. Both viewers also open FST
-files. Expand `top`, then
-`counter#0` and `counter#1`. The `count` of one counter goes up in the high
-cycles of the input. The `count` of the other goes up in the low cycles.
+Open `waveforms/counters.vcd` in a waveform viewer, such as
+[Surfer](https://surfer-project.org/) or GTKWave, and expand `top`,
+`counter#0` and `counter#1`. The `count` of `counter#0` goes up in the cycles where the input is high,
+and the `count` of `counter#1` in the cycles where it is low. Their sum is
+`out`.
 
 ## What you made
 
-You made a design with two components, and you recorded all its named
-signals without a call to a trace function. The plugin did the work: it
+You built a design with two components and recorded every named signal in
+it, without writing a single trace call. The plugin did that work: it
 wrapped the body of each function in a `component`, and each named binding
-in a trace. [What the plugin does to your
+in a trace ([What the plugin does to your
 code](../introduction.md#what-the-plugin-does-to-your-code) shows the
-rewrite. `writeWaveform` supplied the context, simulated the design, and
-wrote the file.
+rewrite). `writeWaveform` supplied the context, ran the simulation and wrote
+the files.
 
-Next, read [How to keep waveforms from a test suite](../how-to/test-suite.md)
-to record waveforms from tests, or [About the design
-hierarchy](../explanation/hierarchy.md) to understand how the scopes are
-made.
+Where to go from here:
+
+- To get waveforms out of your tests, and only for the tests that fail, see
+  [How to keep waveforms from a test suite](../how-to/test-suite.md).
+- To see the values of your own types instead of bits, see [How to show
+  payload types in a waveform viewer](../how-to/typed-waveforms.md).
+- To understand how the scopes are made and named, read [About the design
+  hierarchy](../explanation/hierarchy.md).
