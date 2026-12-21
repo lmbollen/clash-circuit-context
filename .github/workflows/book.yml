@@ -86,6 +86,13 @@ jobs:
           ghc-version: "9.10.3"
           cabal-version: latest
 
+      # book/cabal.project asks for ghc-9.10.3. ghcup makes that link when it
+      # installs a GHC, but a GHC restored from the cache is only selected
+      # (`ghcup set`), which makes the links without the version. The bin
+      # directory of the GHC itself has the programs with the version.
+      - name: Put ghc-9.10.3 on the PATH
+        run: echo /usr/local/.ghcup/ghc/9.10.3/bin >> "$GITHUB_PATH"
+
       - name: Remove the GHC documentation before saving
         if: steps.ghc-cache.outputs.cache-hit != 'true'
         run: rm -rf /usr/local/.ghcup/ghc/9.10.3/share/doc
