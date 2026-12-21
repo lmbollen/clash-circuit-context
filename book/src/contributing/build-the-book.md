@@ -9,38 +9,52 @@ You need these programs on your `PATH`:
 
 | Program | Source | Does |
 |---|---|---|
-| `mdbook` | [mdBook](https://github.com/rust-lang/mdBook) | builds the book |
+| `mdbook` | [mdBook](https://github.com/rust-lang/mdBook), version 0.5 | builds the book |
 | `mdbook-drawio` | [QBayLogic/mdbook-drawio](https://github.com/QBayLogic/mdbook-drawio) | exports the diagrams in `diagrams/` to SVG |
 | `drawio` | [draw.io desktop](https://www.drawio.com/) | the exporter that `mdbook-drawio` runs |
-| `mdbook-clash`, `mdbook-clash-doctest` | [clash-lang/mdbook-clash](https://github.com/clash-lang/mdbook-clash) | checks the Clash examples |
+| `mdbook-clash` | [clash-lang/mdbook-clash](https://github.com/clash-lang/mdbook-clash) | checks the Clash examples |
+| `mdbook-clash-doctest` | `book/cabal.project` | runs the `>>>` lines of the examples |
 | `cabal`, `ghc-9.10.3` | [GHCup](https://www.haskell.org/ghcup/) | builds the `clash` that checks the examples |
 
-With Nix, you can build each of the first four:
+The workflow `.github/workflows/book.yml` builds the book with fixed
+revisions of these tools. Use the same revisions to get the same book.
+
+With Nix, get `mdbook` and `drawio`:
 
 ```bash
 nix build nixpkgs#mdbook -o result-mdbook
 nix build nixpkgs#drawio -o result-drawio
-nix build github:QBayLogic/mdbook-drawio -o result-mdbook-drawio
-nix build github:clash-lang/mdbook-clash -o result-mdbook-clash
 ```
 
-The binaries are then in `result-*/bin`.
+The binaries are then in `result-*/bin`. On a computer without a display,
+take `nixpkgs#drawio-headless` instead of `nixpkgs#drawio`. It runs draw.io
+in a virtual display. Then also set `MDBOOK_PREPROCESSOR__DRAWIO__JOBS=1`
+when you build the book: exports that `drawio-headless` starts at the same
+time fail with "No such file or directory".
 
-The Nix build of mdbook-clash compiles its Haskell dependencies from source,
-which takes a long time. You can also build the `mdbook-clash` preprocessor
-with `cargo build --release` in a checkout of mdbook-clash, and take only
-`mdbook-clash-doctest` from Nix.
+Build the two preprocessors with Cargo. Each takes about a minute:
+
+```bash
+cargo install --locked --git https://github.com/QBayLogic/mdbook-drawio mdbook-drawio
+cargo install --locked --git https://github.com/clash-lang/mdbook-clash mdbook-clash
+```
+
+Do not use the Nix package of mdbook-clash. It also builds a Clash of its
+own from source, which takes a long time, and this book does not use it.
 
 ## Build the Clash of the book
 
 The examples use clash-circuit-context and its plugin, so the `clash` that
 checks them must be built with this package. `book/cabal.project` does that:
 it builds clash-circuit-context from `..`, and `clash-ghc` from the
-clash-prelude commit that the package uses.
+clash-prelude commit that the package uses. It also builds
+`mdbook-clash-doctest`, which runs the examples in that `clash`.
 
 ```bash
 cd book
-cabal --project-dir="$PWD" --project-file="$PWD/cabal.project" build clash-ghc:exe:clash clash-circuit-context
+project=(--project-dir="$PWD" --project-file="$PWD/cabal.project")
+cabal "${project[@]}" build clash-ghc:exe:clash clash-circuit-context mdbook-clash-doctest:exe:mdbook-clash-doctest
+export PATH="$(dirname "$(cabal "${project[@]}" list-bin mdbook-clash-doctest:exe:mdbook-clash-doctest)"):$PATH"
 ```
 
 The first build takes a long time. `scripts/clash` then runs this `clash`
@@ -56,6 +70,10 @@ mdbook build
 The book is in `_build/book/` at the root of the repository. An example
 that does not compile, or that gives other output, stops the build with the
 name of the page and the line.
+
+CI builds the book for each pull request, so a pull request that breaks an
+example fails its checks. From `main`, CI also publishes the book at
+<https://lmbollen.github.io/clash-circuit-context/>.
 
 ## Write a checked example
 
