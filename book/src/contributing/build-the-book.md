@@ -48,7 +48,7 @@ Do not use the Nix package of mdbook-clash. It also builds a Clash of its
 own from source, which takes a long time, and this book does not use it.
 
 Get Surfer and the Surfer plugin of clash-shockwaves with Nix. Surfer is
-built from source, which takes about 8 minutes. Put the plugin in
+built from source, which takes about 15 minutes. Put the plugin in
 `book/.surfer/translators/`, because mdbook-clash looks for it there:
 
 ```bash
