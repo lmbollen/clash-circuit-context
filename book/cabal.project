@@ -27,5 +27,5 @@ with-compiler: ghc-9.10.3
 source-repository-package
   type: git
   location: https://github.com/clash-lang/mdbook-clash.git
-  tag: 823b156b81f27bbb20afee0eb3e66aa7ea0c69f2
+  tag: 49187cb0a01c01d174cf8ddebd6a057abf910e98
   subdir: doctest-driver
