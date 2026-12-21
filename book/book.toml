@@ -24,3 +24,5 @@ work-dir = "_build/mdbook-clash"
 
 [output.html]
 git-repository-url = "https://github.com/lmbollen/clash-circuit-context"
+# The path of the book on GitHub Pages, for the links of its 404 page.
+site-url = "/clash-circuit-context/"

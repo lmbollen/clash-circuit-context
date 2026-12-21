@@ -18,3 +18,14 @@ index-state: 2026-09-23T00:00:00Z
 tests: False
 
 with-compiler: ghc-9.10.3
+
+-- mdbook-clash-doctest, the doctest driver of mdbook-clash. It runs the `>>>`
+-- examples in `clash --interactive`, so it needs no Clash of its own: built
+-- here, it takes the GHC and the cabal store of the book's clash. Keep the tag
+-- at the revision of the mdbook-clash that builds the book (see
+-- .github/workflows/book.yml).
+source-repository-package
+  type: git
+  location: https://github.com/clash-lang/mdbook-clash.git
+  tag: 823b156b81f27bbb20afee0eb3e66aa7ea0c69f2
+  subdir: doctest-driver

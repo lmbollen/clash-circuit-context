@@ -1,0 +1,161 @@
+name: Book
+
+# Builds the book on each pull request, so that an example that does not
+# compile, or that gives other output, fails the check. On main, the book is
+# also published to GitHub Pages.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # As in ci.yml: a newer push cancels the run of a pull request, but not a
+  # run on main that has started, which has to get as far as saving its cache
+  # and publishing the book.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tools of book/src/contributing/build-the-book.md, at fixed revisions.
+  # mdbook-clash-doctest comes from book/cabal.project: keep its tag at
+  # MDBOOK_CLASH_REV.
+  NIXPKGS: github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575
+  MDBOOK_DRAWIO_REV: 038cc0c76a3d0800c80d9a5e5f163a1a6d6400b0
+  MDBOOK_CLASH_REV: 823b156b81f27bbb20afee0eb3e66aa7ea0c69f2
+
+jobs:
+  build:
+    name: Build the book
+    runs-on: ubuntu-latest
+    # The first run builds clash-ghc and its dependencies; with the cabal store
+    # restored, a run takes a few minutes. Without a limit, a run that hangs
+    # on main would hold up the runs after it for 6 hours.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # mdbook, and draw.io under a virtual display (drawio-headless). Both
+      # come from cache.nixos.org.
+      - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702  # v31.11.2
+      - name: Get mdbook and draw.io
+        run: |
+          for tool in mdbook drawio-headless; do
+            out=$(nix build --no-link --print-out-paths "$NIXPKGS#$tool")
+            echo "$out/bin" >> "$GITHUB_PATH"
+          done
+
+      # The two preprocessors are small Rust programs, built in about a minute.
+      # (The Nix package of mdbook-clash also builds a Clash of its own, which
+      # this book does not use: it checks its examples with the Clash below.)
+      - name: Build the preprocessors
+        run: |
+          cargo install --locked --root "$RUNNER_TEMP/cargo" \
+            --git https://github.com/QBayLogic/mdbook-drawio --rev "$MDBOOK_DRAWIO_REV" mdbook-drawio
+          cargo install --locked --root "$RUNNER_TEMP/cargo" \
+            --git https://github.com/clash-lang/mdbook-clash --rev "$MDBOOK_CLASH_REV" mdbook-clash
+          echo "$RUNNER_TEMP/cargo/bin" >> "$GITHUB_PATH"
+
+      # The Clash that checks the examples (clash-ghc at the clash-prelude
+      # commit of the package, built with the package), and the doctest driver
+      # of mdbook-clash, which runs the examples in that Clash.
+      #
+      # GHC comes from the cache that ci.yml saves: the key is the same, so the
+      # check jobs on GHC 9.10.3 and this job share one entry.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      - name: Restore GHC
+        id: ghc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            /usr/local/.ghcup/ghc/9.10.3
+            /usr/local/.ghcup/db/ghc/9.10.3
+            /usr/local/.ghcup/db/ghc/9.10.3.spec
+          key: ghcup-${{ steps.image.outputs.os }}-${{ runner.arch }}-ghc-9.10.3
+
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d  # v2.12.1
+        id: setup
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: latest
+
+      - name: Remove the GHC documentation before saving
+        if: steps.ghc-cache.outputs.cache-hit != 'true'
+        run: rm -rf /usr/local/.ghcup/ghc/9.10.3/share/doc
+
+      - name: Save GHC
+        if: steps.ghc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            /usr/local/.ghcup/ghc/9.10.3
+            /usr/local/.ghcup/db/ghc/9.10.3
+            /usr/local/.ghcup/db/ghc/9.10.3.spec
+          key: ${{ steps.ghc-cache.outputs.cache-primary-key }}
+
+      # Restore and save are separate steps, as in ci.yml: the Clash build is
+      # saved as soon as it exists, also when the book fails.
+      - name: Restore cabal store
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            book/dist-newstyle
+          key: ${{ runner.os }}-book-cabal-${{ steps.setup.outputs.cabal-version }}-${{ hashFiles('book/cabal.project', '*.cabal') }}
+          restore-keys: |
+            ${{ runner.os }}-book-cabal-${{ steps.setup.outputs.cabal-version }}-
+
+      - name: Build clash and mdbook-clash-doctest
+        working-directory: book
+        run: |
+          project=(--project-dir="$PWD" --project-file="$PWD/cabal.project")
+          cabal "${project[@]}" build -j clash-ghc:exe:clash clash-circuit-context mdbook-clash-doctest:exe:mdbook-clash-doctest
+          dirname "$(cabal "${project[@]}" list-bin mdbook-clash-doctest:exe:mdbook-clash-doctest)" >> "$GITHUB_PATH"
+
+      - name: Save cabal store
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            book/dist-newstyle
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build the book
+        working-directory: book
+        env:
+          # One draw.io at a time: drawio-headless starts each export in its
+          # own `xvfb-run --auto-display`, and exports that start together
+          # fail ("No such file or directory").
+          MDBOOK_PREPROCESSOR__DRAWIO__JOBS: "1"
+        run: mdbook build
+
+      - name: Upload the book
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: _build/book
+
+  deploy:
+    name: Publish the book
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
