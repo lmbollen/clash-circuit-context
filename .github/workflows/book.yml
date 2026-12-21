@@ -67,12 +67,44 @@ jobs:
 
       # Surfer saves the pictures of the `<surfer>` blocks. It needs a version
       # with its command mode, which no binary cache has: Nix builds it, in
-      # about 8 minutes. mdbook-clash looks for the plugin in
-      # .surfer/translators, relative to the directory of the book.
-      - name: Get Surfer and its plugin
+      # about 15 minutes. So the Surfer path is cached here (about 25 MB). The
+      # paths that it refers to are on cache.nixos.org, so the cache keeps
+      # only their names: on a hit, Nix gets them first, then imports Surfer.
+      - name: Restore Surfer
+        id: surfer-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ~/surfer
+          key: surfer-${{ runner.os }}-${{ env.SURFER }}
+
+      - name: Get Surfer
+        env:
+          HIT: ${{ steps.surfer-cache.outputs.cache-hit }}
         run: |
-          out=$(nix build --no-link --print-out-paths "$SURFER")
+          if [ "$HIT" = true ]; then
+            xargs nix-store --realise < ~/surfer/references > /dev/null
+            nix-store --import < ~/surfer/surfer.nar
+            out=$(cat ~/surfer/out)
+          else
+            out=$(nix build --no-link --print-out-paths "$SURFER")
+            mkdir -p ~/surfer
+            nix-store --export "$out" > ~/surfer/surfer.nar
+            nix-store --query --references "$out" | grep -v -x "$out" > ~/surfer/references
+            echo "$out" > ~/surfer/out
+          fi
           echo "$out/bin" >> "$GITHUB_PATH"
+
+      - name: Save Surfer
+        if: steps.surfer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ~/surfer
+          key: ${{ steps.surfer-cache.outputs.cache-primary-key }}
+
+      # mdbook-clash looks for the plugin in .surfer/translators, relative to
+      # the directory of the book. Nix builds it in seconds.
+      - name: Get the Surfer plugin
+        run: |
           out=$(nix build --no-link --print-out-paths "$CLASH_SHOCKWAVES#surfer-shockwaves")
           mkdir -p book/.surfer/translators
           cp "$out/lib/surfer_shockwaves.wasm" book/.surfer/translators/
