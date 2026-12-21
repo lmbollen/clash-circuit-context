@@ -189,7 +189,26 @@ There are three things to notice:
 
 Open `waveforms/counters.vcd` in a waveform viewer, such as
 [Surfer](https://surfer-project.org/) or GTKWave, and expand `top`,
-`counter#0` and `counter#1`. The `count` of `counter#0` goes up in the cycles where the input is high,
+`counter#0` and `counter#1`. You should see something like this:
+
+```haskell,clash group=tutorial hidden
+tutorialPicture :: IO ()
+tutorialPicture =
+  () <$ writeWaveform defaultOptions{format = VCD} "waveform" (0, 8) (top (fromList (P.cycle [True, False, True])))
+```
+
+<surfer>
+    group = tutorial
+    cycle_start = 0
+    cycle_end = 8
+    width = 800
+    height = 210
+    generator_main = tutorialPicture
+    override_default_style = true
+    surfer_batch = scope_add_as_group_recursive top, variable_force_name_type Local, set_time_unit none, variable_list_width 200, set_visible_variable_values false, zoom_to 0 8
+</surfer>
+
+The `count` of `counter#0` goes up in the cycles where the input is high,
 and the `count` of `counter#1` in the cycles where it is low. Their sum is
 `out`.
 

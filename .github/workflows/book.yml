@@ -26,7 +26,12 @@ env:
   # MDBOOK_CLASH_REV.
   NIXPKGS: github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575
   MDBOOK_DRAWIO_REV: 038cc0c76a3d0800c80d9a5e5f163a1a6d6400b0
-  MDBOOK_CLASH_REV: 823b156b81f27bbb20afee0eb3e66aa7ea0c69f2
+  # The branch of clash-lang/mdbook-clash#1, which adds the `<surfer>` blocks.
+  MDBOOK_CLASH_REV: 49187cb0a01c01d174cf8ddebd6a057abf910e98
+  # The Surfer and the Surfer plugin of clash-shockwaves that render the
+  # `<surfer>` blocks: the revisions in the flake.lock of MDBOOK_CLASH_REV.
+  SURFER: gitlab:jaschutte1/surfer/a6018a05f4246568349a49e947776ae1d643ecbb
+  CLASH_SHOCKWAVES: github:clash-lang/clash-shockwaves/2a451e19563be47b81d3cc2be614c4ff0cdfcb00
 
 jobs:
   build:
@@ -59,6 +64,18 @@ jobs:
           cargo install --locked --root "$RUNNER_TEMP/cargo" \
             --git https://github.com/clash-lang/mdbook-clash --rev "$MDBOOK_CLASH_REV" mdbook-clash
           echo "$RUNNER_TEMP/cargo/bin" >> "$GITHUB_PATH"
+
+      # Surfer saves the pictures of the `<surfer>` blocks. It needs a version
+      # with its command mode, which no binary cache has: Nix builds it, in
+      # about 8 minutes. mdbook-clash looks for the plugin in
+      # .surfer/translators, relative to the directory of the book.
+      - name: Get Surfer and its plugin
+        run: |
+          out=$(nix build --no-link --print-out-paths "$SURFER")
+          echo "$out/bin" >> "$GITHUB_PATH"
+          out=$(nix build --no-link --print-out-paths "$CLASH_SHOCKWAVES#surfer-shockwaves")
+          mkdir -p book/.surfer/translators
+          cp "$out/lib/surfer_shockwaves.wasm" book/.surfer/translators/
 
       # The Clash that checks the examples (clash-ghc at the clash-prelude
       # commit of the package, built with the package), and the doctest driver

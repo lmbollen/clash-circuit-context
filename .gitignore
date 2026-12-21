@@ -41,3 +41,7 @@ dist-nix/
 /book/src/gen/
 /book/dist-newstyle/
 /book/waveforms/
+
+# The Surfer plugin of clash-shockwaves, for the pictures of the book
+# (mdbook-clash reads it from book/.surfer/translators).
+/book/.surfer/
