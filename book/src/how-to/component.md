@@ -38,8 +38,7 @@ pair inp = both
 Each named local binding is a signal in the scope of its function. Two calls
 of the same function are two scopes, `lag#0` and `lag#1`. They are numbered
 in the order of the calls in the source: `lag#0` is `lag inp`, the first
-call. The number follows `#`, because `_` and a number is the position of an
-element, for example in a `Vec` (see [About the design
+call (see [About the design
 hierarchy](../explanation/hierarchy.md#how-instances-are-named)).
 `printWaveform` is a helper of this book, not of the package: it prints the
 scopes and signals of the waveform (see [the
@@ -101,7 +100,7 @@ pair
 `createDomain` needs the extension `TemplateHaskell`.
 
 Each call has its own instance, numbered in the order of the calls, also
-through `$`.
+when the call goes through `$`.
 
 ## Put a helper in the scope of its caller
 
@@ -125,7 +124,7 @@ imapComponents ::
   String -> ((CircuitContextOnly) => Index n -> a -> b) -> Vec n a -> Vec n b
 ```
 
-The elements can be of each type, not only signals. Here, each element is
+The elements can have any type, not only signals. Here, each element is
 the signal of one lane:
 
 ```haskell,clash group=lanes hidden
