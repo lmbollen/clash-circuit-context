@@ -51,29 +51,33 @@ gives complete files.
    design](hdl.md#get-a-clash-executable).
 
 3. In the `.cabal` file of the package that holds your designs, add the
-   dependency and turn on the plugin for the whole package:
+   dependency:
 
    ```cabal
    build-depends: clash-circuit-context
-   ghc-options:   -fplugin=Clash.CircuitContext.Plugin
    ```
-
-   The plugin changes only functions whose signature has
-   `HasCircuitContext` or `HasProbe`. Other modules compile to the same code
-   as before.
 
    If you derive `Waveform` for your types (see [How to show payload types
-   in a waveform viewer](typed-waveforms.md)), also add `clash-shockwaves`
-   to `build-depends`.
+   in a waveform viewer](typed-waveforms.md)), also add `clash-shockwaves`.
 
-4. If you want the plugin in some modules only, do not do step 3's
-   `ghc-options`. Add this line at the top of each of those modules instead:
+4. Turn on the plugin. Do one of these:
 
-   ```haskell
-   {-# OPTIONS_GHC -fplugin=Clash.CircuitContext.Plugin #-}
-   ```
+   - For the whole package, add it to the `ghc-options` in the `.cabal`
+     file. This is the usual choice: the plugin changes only functions whose
+     signature has `HasCircuitContext` or `HasProbe`, so other modules
+     compile to the same code as before.
 
-   Do not do both. The plugin then runs twice. This is harmless, but it does
+     ```cabal
+     ghc-options: -fplugin=Clash.CircuitContext.Plugin
+     ```
+
+   - For some modules only, add this line at the top of each of them:
+
+     ```haskell
+     {-# OPTIONS_GHC -fplugin=Clash.CircuitContext.Plugin #-}
+     ```
+
+   If you do both, the plugin runs twice. This is harmless, but it does
    twice the work.
 
 5. Build the package. A function with `HasCircuitContext` and `OPAQUE` is
@@ -87,11 +91,7 @@ needs the plugin. A module that only calls such functions, for example a
 test suite, does not.
 
 If a module that defines such a function is compiled without the plugin,
-the function keeps the constraint `TurnOnTheCircuitContextPlugin`. Only the
-plugin solves this constraint. The build stops at a call of the function
-from code without `HasCircuitContext`, in a module without the plugin. For
-example, the design that you give to `writeWaveform` in a test suite, or a
-call under `withoutCircuitContext`:
+the build stops with this error, at a call of the function:
 
 ```text
 Main.hs:8:69: error: [GHC-39999]
@@ -99,7 +99,15 @@ Main.hs:8:69: error: [GHC-39999]
         arising from a use of ‘counter’
 ```
 
-The error can come later than the module that needs the plugin:
+The error names `TurnOnTheCircuitContextPlugin`: turn on the plugin for
+the module that defines the function (see step 4).
+
+The error can appear in another module than the one that needs the plugin.
+A function that is compiled without the plugin keeps the constraint
+`TurnOnTheCircuitContextPlugin`, which only the plugin solves. The build
+stops where the function is called from code without `HasCircuitContext`,
+in a module without the plugin: for example, where a test suite gives the
+design to `writeWaveform`, or a call under `withoutCircuitContext`. This has two effects:
 
 - A function with `HasCircuitContext` in a module without the plugin passes
   the constraint on to its callers. So the error can name a function that
@@ -112,11 +120,11 @@ The error can come later than the module that needs the plugin:
 Turn on the plugin in each module that defines a function with
 `HasCircuitContext`, not in the module of the call.
 
-A module with an empty `Traceable` instance, compiled without the plugin,
-stops with an error that names `TurnOnThePlugin` and the flag to add.
+Two related errors:
 
-The error says what to do: turn on the plugin for that module (see step 3
-or step 4). The
-`clash` executable does not read the `OPTIONS_GHC` pragma of a source file:
-see [How to generate HDL from an instrumented
-design](hdl.md#run-clash-on-a-source-file).
+- A module with an empty `Traceable` instance, compiled without the plugin,
+  stops with an error that names `TurnOnThePlugin` and the flag to add.
+- The `clash` executable does not read the `OPTIONS_GHC` pragma of a source
+  file, so `clash Design.hs --verilog` gives the error above for a module
+  that has the pragma: see [How to generate HDL from an instrumented
+  design](hdl.md#run-clash-on-a-source-file).
