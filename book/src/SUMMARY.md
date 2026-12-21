@@ -15,6 +15,7 @@
 - [How to keep waveforms from a test suite](how-to/test-suite.md)
 - [How to keep the waveform of a failing property](how-to/hedgehog.md)
 - [How to keep the waveform of a stopped run](how-to/recover.md)
+- [How to record a long run](how-to/long-run.md)
 - [How to record a design with more than one domain](how-to/multi-domain.md)
 - [How to show payload types in a waveform viewer](how-to/typed-waveforms.md)
 - [How to generate HDL from an instrumented design](how-to/hdl.md)
@@ -35,6 +36,7 @@
 
 - [About the design hierarchy](explanation/hierarchy.md)
 - [About the oracle](explanation/oracle.md)
+- [About probes and laziness](explanation/probes.md)
 - [About the cost of recording](explanation/cost.md)
 - [About typed waveforms](explanation/typed-waveforms.md)
 
