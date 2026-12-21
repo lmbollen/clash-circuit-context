@@ -17,6 +17,7 @@ module Probe where
 
 import Clash.Explicit.Prelude
 import Clash.CircuitContext
+import Clash.CircuitContext.Waveform
 import BookSupport
 ```
 
@@ -58,13 +59,32 @@ control
   phase'
 ```
 
+In a waveform viewer, with an input that starts the machine in cycle 1:
+
+```haskell,clash group=probe hidden
+probePicture :: IO ()
+probePicture =
+  () <$ writeWaveform defaultOptions{format = VCD} "waveform" (0, 6) (control (fromList [False, True, False, False, False, False]))
+```
+
+<surfer>
+    group = probe
+    cycle_start = 0
+    cycle_end = 6
+    width = 800
+    height = 90
+    generator_main = probePicture
+    override_default_style = true
+    surfer_batch = scope_add_as_group_recursive control, variable_force_name_type Local, set_time_unit none, variable_list_width 200, set_visible_variable_values false, zoom_to 0 6
+</surfer>
+
 The arguments of the step function (`phase`, `go`) are not probed. `phase'`
 is the new state, so it shows each state one cycle before the machine holds
-it.
+it: `phase'` is `Busy` in cycle 1, and the machine is busy in cycle 2.
 
-A probe shows `z` in a cycle in which the simulation does not compute its
-value: for example, the new state in the first and the last cycle. For
-the reason, see [About probes and laziness](../explanation/probes.md).
+A probe can show `z` in cycles in which nothing uses its value. Here the
+output reads `phase'`, so it has a value in each cycle. For when a probe is
+`z`, see [About probes and laziness](../explanation/probes.md).
 
 ## A Moore machine
 
